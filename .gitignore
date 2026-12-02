@@ -1,0 +1,17 @@
+# Nextflow
+work/
+.nextflow/
+.nextflow.log*
+# outputs and per-sample store
+per_sample/
+results*/
+test_results/
+pipeline_info/
+# downloaded resources (recreate with setup_resources.sh)
+resources/
+# cohort sample sheets (paths and sample IDs)
+samples*.tsv
+!tests/samples.tsv
+# slurm logs
+slurm-*.out
+*.err

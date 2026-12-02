@@ -1,0 +1,7 @@
+sample_id	bam	sex
+s1	tests/s1.bam	XY
+s3	tests/s3.bam	
+s5	tests/s5.bam	XX
+s7	tests/s7.bam	
+s9	tests/s9_cell1.bam	F
+s9	tests/s9_cell2.bam	F
