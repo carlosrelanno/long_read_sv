@@ -1,0 +1,10 @@
+name	kind	path
+# name: letters, digits, _ (used in column and INFO names)
+# kind: region    BED (chrom, start, end[, label]); label e.g. cell type, cRE class, TF of a motif hit
+#       link      BED of element-gene links (chrom, start, end, target_gene[, cell_type]), e.g. scE2G
+#       gene_list one gene symbol per line, e.g. CHD genes
+c2	region	/path/to/c2_cres.bed
+chrombpnet_cres	region	/path/to/cardioid_cres_by_celltype.bed
+chrombpnet_motifs	region	/path/to/chrombpnet_motif_hits.bed
+scE2G	link	/path/to/scE2G_links.bed
+CHD	gene_list	/path/to/chd_genes.txt

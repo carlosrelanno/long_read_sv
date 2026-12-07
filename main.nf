@@ -18,6 +18,7 @@ nextflow.enable.dsl = 2
  * samples are processed, and the joint steps are redone with all samples.
  */
 
+include { PREP_GAPS; ANNOTSV; ANNOTATE_SV; COMPRESS_ANNOTATED; ANNOT_REPORT } from './modules/annotate'
 include { PBMM2_INDEX; ALIGN_PBMM2 }                from './modules/align'
 include { MOSDEPTH; SAMTOOLS_STATS }                 from './modules/qc'
 include { SAWFISH_DISCOVER; SAWFISH_JOINT_CALL }     from './modules/sawfish'
@@ -69,6 +70,27 @@ def readSamples(String path) {
         if (!(sex in ['XX', 'XY'])) sex = ''        // empty = infer from coverage
         [id, types[0], rs*.bam, types[0] == 'aligned' ? rs[0].idx.toAbsolutePath() : null, sex]
     }
+}
+
+// Annotation resources sheet (params.annot_resources): name, kind, path
+//   kind: region (BED; column 4 = label), link (BED; column 4 = target gene), gene_list (one gene per line)
+// Optional path parameters: empty, 'none' or a bare --flag (true/false) mean "not given"
+def optPath(v) { (v instanceof Boolean || !v || v.toString() in ['none', 'null']) ? '' : v.toString() }
+
+def readAnnotResources(String path) {
+    if (!path) return []
+    def lines = file(path, checkIfExists: true).readLines().findAll { it.trim() && !it.startsWith('#') }
+    def header = lines[0].split('\t')*.trim()
+    if (header != ['name', 'kind', 'path']) error "annot_resources: header must be name<TAB>kind<TAB>path (found: ${header})"
+    def res = lines.drop(1).collect { l ->
+        def (n, k, p) = l.split('\t')*.trim()
+        if (!(n ==~ /[A-Za-z0-9_]+/)) error "annot_resources: name '${n}' must be letters, digits or _"
+        if (!(k in ['region', 'link', 'gene_list'])) error "annot_resources: kind must be region, link or gene_list (${n}: '${k}')"
+        [n, k, file(p, checkIfExists: true)]
+    }
+    if (res*.get(0).unique().size() != res.size()) error "annot_resources: duplicated names"
+    if (res*.get(2)*.name.unique().size() != res.size()) error "annot_resources: two files with the same file name; rename one"
+    res
 }
 
 // Sex from mosdepth: chrY coverage relative to autosomes
@@ -181,9 +203,33 @@ workflow {
     CONSENSUS_BUILD(CONSENSUS_PREP.out.sites, TRUVARI_COLLAPSE.out, ref_fai, ch_sample_ids)
     FINALIZE_VCF(CONSENSUS_BUILD.out.vcfs.flatten().map { v -> tuple(v.baseName, v) })
 
-    // --- Annotation (future module) ----------------------------------------------
-    // FINALIZE_VCF.out emits [vcf.gz, tbi] for the consensus and the HC consensus;
-    // an annotation module can take them from here.
+    // --- Annotation ----------------------------------------------------------------
+    if (params.annotate) {
+        def res = readAnnotResources(optPath(params.annot_resources))
+        def ccre_path = optPath(params.encode_ccre)
+        def annotsv_path = optPath(params.annotsv_dir)
+        def flag = [region: '--regions', link: '--links', gene_list: '--gene-lists']
+        // built-in masks: repeats and problematic regions (not counted as functional)
+        def masks = [['RepeatMasker', optPath(params.rmsk_bed)], ['Blacklist', optPath(params.blacklist_bed)],
+                     ['GIAB_FalseDup', optPath(params.giab_dup_bed)], ['hg38_unique', optPath(params.hg38_unique_bed)],
+                     ['TandemRepeats', params.mask_trf ? optPath(params.trf_bed) : '']]
+                    .findAll { it[1] }.collect { [it[0], 'mask', file(it[1], checkIfExists: true)] }
+        res = res + masks
+        if (res*.get(2)*.name.unique().size() != res.size()) error "annotation: two resource files with the same file name; rename one"
+        flag.mask = '--masks'
+        def res_args = res.groupBy { it[1] }.collect { k, rs -> flag[k] + ' ' + rs.collect { "${it[0]}=${it[2].name}" }.join(' ') }.join(' ')
+        log.info "Annotation: GENCODE ${file(params.gencode_gtf).name}" + (ccre_path ? ", ENCODE cCREs" : "") +
+                 (annotsv_path ? ", AnnotSV" : "") + (res ? ", " + res.collect { "${it[0]} (${it[1]})" }.join(', ') : "")
+        log.info "Annotation arguments: ${res_args}"
+        def ccre = ccre_path ? file(ccre_path, checkIfExists: true) : file("${projectDir}/assets/no_ccre")
+        def ch_consensus = FINALIZE_VCF.out.filter { vcf, tbi -> vcf.name == "${params.cohort}.consensus_joint_sv.vcf.gz" }.first()
+        PREP_GAPS(ref)
+        ch_annotsv = annotsv_path ? ANNOTSV(ch_consensus) : Channel.value(file("${projectDir}/assets/no_annotsv"))
+        ANNOTATE_SV(ch_consensus, ref_fai, file(params.gencode_gtf, checkIfExists: true), ccre, PREP_GAPS.out,
+                    ch_annotsv, res.collect { it[2] }, res_args)
+        COMPRESS_ANNOTATED(ANNOTATE_SV.out.vcfs.flatten().map { v -> tuple(v.baseName, v) })
+        ANNOT_REPORT(ANNOTATE_SV.out.table, ANNOTATE_SV.out.tables)
+    }
 
     // --- Report ----------------------------------------------------------------
     def run_info = groovy.json.JsonOutput.toJson([

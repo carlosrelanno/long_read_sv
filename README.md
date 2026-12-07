@@ -15,6 +15,7 @@ samples.tsv ──► [pbmm2 alignment if the BAM is unaligned] ──► per-sa
                   <cohort>.consensus_joint_sv.vcf.gz      all SVs, INFO/SUPP = number of callers
                   <cohort>.hc_consensus_joint_sv.vcf.gz   SVs with SUPP ≥ hc_min_callers (2)
             ──► HTML report
+            ──► SV annotation (genomic region, cCREs, AnnotSV, own resources) + annotation report
 ```
 
 ## Usage
@@ -96,6 +97,55 @@ supported by ≥2 callers in each sample, use `bcftools view -i 'FMT/FT="PASS"'`
   Tune it with `--collapse_refdist` and `--collapse_pctsize`.
 - The other callers do not detect sawfish's depth-based CNVs (`SVCLAIM=D`), so these almost
   never reach the HC set.
+
+## SV annotation
+
+Runs on `consensus_joint_sv` after the consensus (turn it off with `--annotate false`).
+
+**Setup (once):**
+1. Run `bash check_containers.sh`. It also fills in the AnnotSV container tag.
+2. Run `bash setup_annotation.sh` in `sh_dev` or as a job. It downloads into `resources/annotation/`:
+   - GENCODE v48 basic;
+   - ENCODE SCREEN v4 cCREs;
+   - RepeatMasker (UCSC hg38, as BED);
+   - hg38-problematic regions: ENCODE blacklists, GIAB false/collapsed duplications, and hg38 regions not aligned to T2T-CHM13 (from the GRCh38→CHM13v2.0 chain);
+   - the AnnotSV human annotations (~20–30 GB).
+
+**What each SV gets** (columns of `annotation/<cohort>.sv_annotation.tsv.gz`, and INFO fields
+of `annotation/*.annotated.vcf.gz`):
+
+| Block | Fields |
+|---|---|
+| Type and frequency | type, size, callers (SUPP), carriers in the cohort, cohort AF |
+| Genomic region | most severe region over GENCODE Ensembl-canonical transcripts: coding exon > 5′ UTR > 3′ UTR > ncRNA exon > promoter (TSS −2 kb/+500 bp) > intron > intergenic. Also genes overlapped, genes whose CDS or promoter is hit, genes fully deleted/duplicated, and nearest protein-coding TSS |
+| ENCODE cCREs | number and classes overlapped (PLS, pELS, dELS, CA-CTCF, …) |
+| Repeats | RepeatMasker (label class/family) and the tandem repeats of `trf_bed`: elements overlapped, labels, fraction of the SV covered (`*_FRAC`) |
+| hg38-problematic regions | same fields for: ENCODE blacklists (Boyle v2 + unified ENCFF356LFX), GIAB GRCh38 false/collapsed duplications, hg38 sequence without a 1:1 alignment to T2T-CHM13v2.0 (from the official liftover chain), and reference N-gaps ± `gap_flank` (10 kb). `HG38_PROBLEM` lists which ones the SV overlaps; such calls are often reference artefacts |
+| AnnotSV | ACMG class, ranking score, gnomAD-SV max AF for the SV type, OMIM morbid genes, ClinGen HI/TS |
+| Own resources | from `--annot_resources` (see below) |
+
+Optional: `--annot_flags true` adds the `RARE` flag (≤ `max_carriers` carriers and gnomAD-SV AF < `rare_af`), the `CANDIDATE` flag (HC, rare and functional), and a candidate table. These are off by default.
+
+**Own resources** (own cREs, ChromBPNet cREs and motif hits, scE2G links, CHD genes): give a TSV
+with `--annot_resources`. The template is `assets/annot_resources.template.tsv`; it has the
+columns `name`, `kind` and `path`.
+- `region`: a BED file. Column 4 is an optional label (cell type, TF…). The output gives the
+  number of elements overlapped and their labels.
+- `link`: a BED file of element–gene links: gene in column 4 and, optionally, cell type in column 5
+  (a header line is skipped). The output gives the target genes and cell types of the elements
+  overlapped, and `gene@celltype` pairs in the table.
+- `gene_list`: one gene per line. The output gives the listed genes hit, directly or through links.
+
+**Enrichment:** the report compares the fraction of SVs in each region or feature with the same
+SVs placed at random on the same chromosome, with the same size and avoiding assembly gaps
+(`--n_shuffle` placements).
+
+**Outputs:**
+- `annotation/`: the annotation table, annotated VCFs, and `tables/` (enrichment, per-sample
+  counts, candidates);
+- `<cohort>_sv_annotation_report.html`.
+
+To annotate an existing run without recalling, rerun the same command with `-resume`.
 
 ## Local test (no tools needed)
 
