@@ -245,7 +245,7 @@ def main():
     summ = json.loads((tdir / "annot_summary.json").read_text())
     sv = pd.read_csv(a.annotation, sep="\t", dtype=str, keep_default_na=False)
     num = ["pos", "end", "size", "supp", "n_carriers", "n_carriers_hc", "cohort_af", "nearest_gene_dist",
-           "gnomad_sv_afmax", "annotsv_score"] + [c for c in sv.columns if c.endswith(("_n", "_frac"))]
+           "gnomad_sv_afmax", "annotsv_score"] + [c for c in sv.columns if c.endswith(("_n", "_frac", "_max_logfc"))]
     for c in num:
         if c in sv:
             sv[c] = pd.to_numeric(sv[c], errors="coerce")
@@ -256,6 +256,7 @@ def main():
     samples = summ["samples"]
     extras, links, glists = summ["extra_regions"], summ["links"], summ["gene_lists"]
     masks = summ.get("masks", [])
+    scores = summ.get("scores", [])
     p = summ["params"]
     flags = summ.get("flags", False)
 
@@ -314,6 +315,41 @@ def main():
         if f"{n}_celltypes" in sv:
             h.append(plot_labels(sv, n, f"{n}_celltypes", "cell type", "HC SVs overlapping ≥1 linked element"))
         h.append(plot_labels(sv, n, f"{n}_genes", "target gene", "HC SVs overlapping ≥1 linked element"))
+
+    for n in scores:
+        hc = sv[sv["hc"]]
+        h.append(f"<h3>{html.escape(n)} (scored variants)</h3>")
+        h.append(f"<p class='note'>{int((sv[f'{n}_n'] > 0).sum()):,} SVs ({int((hc[f'{n}_n'] > 0).sum()):,} HC) contain "
+                 f"≥1 variant of this set. <code>{html.escape(n)}_n</code>: distinct variants inside the SV "
+                 f"(insertions: at the insertion point); <code>{html.escape(n)}_max_logfc</code>: score of largest "
+                 f"absolute value, sign kept.</p>")
+        d = hc[hc[f"{n}_n"] > 0].copy()
+        if len(d):
+            fig, axes = plt.subplots(1, 2, figsize=(11, 2.8))
+            axes[0].hist(d[f"{n}_n"].clip(upper=20), bins=np.arange(0.5, 21.5, 1), color="#1a6e8c")
+            axes[0].set_xticks([1, 5, 10, 15, 20], ["1", "5", "10", "15", "≥20"])
+            axes[0].set_xlabel("Scored variants inside the SV")
+            axes[0].set_ylabel("HC SVs")
+            axes[1].hist(d[f"{n}_max_logfc"].dropna(), bins=40, color="#1a6e8c")
+            axes[1].axvline(0, color="#999", lw=0.8)
+            axes[1].set_xlabel("Max |logFC| variant (signed)")
+            axes[1].set_ylabel("HC SVs")
+            for ax in axes:
+                style(ax)
+            fig.suptitle(f"{n}: HC SVs with ≥1 scored variant", fontsize=10)
+            fig.tight_layout()
+            h.append(fig_to_img(fig, f"{n} scores"))
+            d["_a"] = d[f"{n}_max_logfc"].abs()
+            d = d.sort_values("_a", ascending=False).head(100)
+            cols = [("id", "SV", "str"), ("chrom", "Chrom", "str"), ("pos", "Pos", "int"), ("svtype", "Type", "str"),
+                    ("size", "Size", "int"), (f"{n}_n", "Variants", "int"), (f"{n}_max_logfc", "Max logFC", "f3"),
+                    ("region", "Region", "str"), ("genes", "Genes", "list"), ("nearest_gene", "Nearest gene", "str")]
+            cols += [(f"{x}_genes", x, "list") for x in links]
+            if "hg38_problem_labels" in d:
+                cols.append(("hg38_problem_labels", "hg38-problematic", "list"))
+            cols += [("n_carriers", "Carriers", "int"), ("carriers", "Samples", "list")]
+            h.append(f"<p class='note'>HC SVs with the largest |logFC| variant (top {len(d)}).</p>")
+            h.append(html_table(d, cols))
 
     # --- repeats and problematic regions
     if masks:

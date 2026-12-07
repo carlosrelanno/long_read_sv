@@ -18,6 +18,9 @@ For each SV (one record of <cohort>.consensus_joint_sv.vcf.gz):
       e.g. own cREs, ChromBPNet cREs per cell type, motif hits, GWAS hits
   Element-gene links (--links name=bed, column 4 = gene, optional column 5 = cell type): target
       genes and cell types of the overlapped elements (gene@celltype pairs in the table)
+  Variant scores (--scores name=bed: chrom, start, end, score[, variant_id]), e.g. ChromBPNet-
+      prioritized variants with their logFC: number of distinct variants inside the SV and the
+      score of largest absolute value (sign kept)
   Gene lists (--gene-lists name=file): listed genes hit directly or through links
   AnnotSV (--annotsv): ACMG class, ranking score, gnomAD-SV max allele frequency for the SV
       type, OMIM morbid genes, ClinGen haploinsufficiency / triplosensitivity
@@ -315,6 +318,8 @@ def main():
     ap.add_argument("--regions", nargs="*", default=[], help="name=bed (column 4 = label)")
     ap.add_argument("--masks", nargs="*", default=[], help="name=bed (column 4 = label); repeats, blacklists")
     ap.add_argument("--links", nargs="*", default=[], help="name=bed (column 4 = target gene)")
+    ap.add_argument("--scores", nargs="*", default=[],
+                    help="name=bed (column 4 = score, optional column 5 = variant id); e.g. ChromBPNet logFC")
     ap.add_argument("--gene-lists", nargs="*", default=[], help="name=file (one gene per line)")
     ap.add_argument("--annotsv", default="")
     ap.add_argument("--gaps", default="", help="BED of assembly gaps, avoided in the random placements")
@@ -387,6 +392,11 @@ def main():
         union.ms, union.me = merge(ps_, pe_)
     allsets = {**extra, **mask_sets}
     link = {n: Features(genome, *read_bed(p, 3, 4)) for n, p in links}
+    score_sets = {}
+    for n, p in kv_arg(a.scores, "scores"):
+        ch, s0, e0, lab = read_bed(p, 3, 4)          # label = 'score@id' (or 'score')
+        score_sets[n] = Features(genome, ch, s0, e0, lab)
+        print(f"scores {n}: {len(score_sets[n]):,} variants")
     glist = {n: set(x.strip().split("\t")[0] for x in op(p) if x.strip() and not x.startswith("#")) for n, p in gene_lists}
 
     # --- region category (vectorised) ------------------------------------------------
@@ -443,6 +453,20 @@ def main():
             cols[f"{n}_n"].append(len(lab))
             labs = sorted(set(x for x in lab if x))
             cols[f"{n}_labels"].append(",".join(labs[:50]) + (",..." if len(labs) > 50 else ""))
+        for n, fe in score_sets.items():
+            hits = fe.query(s_, e_)
+            best, ids = None, set()
+            for x in hits:
+                v, _, vid = x.partition("@")
+                ids.add(vid or x)
+                try:
+                    v = float(v)
+                except ValueError:
+                    continue
+                if best is None or abs(v) > abs(best):
+                    best = v
+            cols[f"{n}_n"].append(len(ids))
+            cols[f"{n}_max_logfc"].append(round(best, 4) if best is not None else np.nan)
         targets_all = set()
         for n, fe in link.items():
             hits = set(x for x in fe.query(s_, e_) if x)
@@ -535,6 +559,10 @@ def main():
         info_def += [(f"{n.upper()}_GENES", ".", "String", f"Target genes of {n} elements overlapped"),
                      (f"{n.upper()}_CELLTYPES", ".", "String", f"Cell types of the {n} links of the elements overlapped")]
         vcf_cols += [(f"{n.upper()}_GENES", f"{n}_genes"), (f"{n.upper()}_CELLTYPES", f"{n}_celltypes")]
+    for n in score_sets:
+        info_def += [(f"{n.upper()}_N", "1", "Integer", f"{n}: number of scored variants inside the SV"),
+                     (f"{n.upper()}_MAX_LOGFC", "1", "Float", f"{n}: score (logFC) of largest absolute value, sign kept")]
+        vcf_cols += [(f"{n.upper()}_N", f"{n}_n"), (f"{n.upper()}_MAX_LOGFC", f"{n}_max_logfc")]
     for n in glist:
         info_def += [(f"GL_{n.upper()}", ".", "String", f"Genes of list {n} overlapped")]
         vcf_cols += [(f"GL_{n.upper()}", f"{n}_hit")]
@@ -643,10 +671,10 @@ def main():
     summary = dict(cohort=a.cohort, samples=samples, flags=a.flags, n_svs=len(sv), n_hc=int(sv["hc"].sum()),
                    n_rare_hc=int((sv["hc"] & sv["rare"]).sum()), n_candidates=int(sv["candidate"].sum()),
                    region_counts=sv["region"].value_counts().to_dict(),
-                   resources=dict(gtf=a.gtf, ccre=a.ccre, regions=dict(regions), masks=dict(masks), links=dict(links),
+                   resources=dict(gtf=a.gtf, ccre=a.ccre, regions=dict(regions), masks=dict(masks), links=dict(links), scores=dict(kv_arg(a.scores, "scores")),
                                   gene_lists=dict(gene_lists), annotsv=bool(a.annotsv)),
                    extra_regions=list(extra), masks=list(mask_sets) + (["hg38_problem"] if problem else []),
-                   problem_masks=problem, links=list(link), gene_lists=list(glist),
+                   problem_masks=problem, links=list(link), gene_lists=list(glist), scores=list(score_sets),
                    params=dict(promoter_up=a.promoter_up, promoter_down=a.promoter_down, rare_af=a.rare_af,
                                max_carriers=a.max_carriers, n_shuffle=a.n_shuffle, hc_min_callers=a.hc_min_callers))
     (out / "tables" / "annot_summary.json").write_text(json.dumps(summary, indent=2, default=str))

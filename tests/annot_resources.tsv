@@ -1,0 +1,5 @@
+name	kind	path
+c2	region	tests/c2_cres.bed
+scE2G	link	tests/e2g_links.bed
+test_chrombpnet	score	tests/chrombpnet_scores.bed
+CHD	gene_list	tests/chd_genes.txt
