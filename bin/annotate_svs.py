@@ -757,7 +757,8 @@ def main():
                    resources=dict(gtf=a.gtf, ccre=a.ccre, regions=dict(regions), masks=dict(masks), links=dict(links), scores=dict(kv_arg(a.scores, "scores")), sv_freq=dict(kv_arg(a.sv_freq, "sv-freq")),
                                   gene_lists=dict(gene_lists), annotsv=bool(a.annotsv)),
                    extra_regions=list(extra), masks=list(mask_sets) + (["hg38_problem"] if problem else []),
-                   problem_masks=problem, links=list(link), gene_lists=list(glist), scores=list(score_sets), sv_freq=list(freq_sets),
+                   problem_masks=problem, links=list(link), gene_lists=list(glist), gene_list_sizes={n: len(g_) for n, g_ in glist.items()},
+                   scores=list(score_sets), sv_freq=list(freq_sets),
                    params=dict(promoter_up=a.promoter_up, promoter_down=a.promoter_down, rare_af=a.rare_af,
                                max_carriers=a.max_carriers, n_shuffle=a.n_shuffle, hc_min_callers=a.hc_min_callers,
                                freq_overlap=a.freq_overlap, freq_refdist=a.freq_refdist, freq_pctsize=a.freq_pctsize))
