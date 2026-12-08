@@ -74,7 +74,8 @@ def readSamples(String path) {
 
 // Annotation resources sheet (params.annot_resources): name, kind, path
 //   kind: region (BED; column 4 = label), link (BED; column 4 = target gene[, column 5 = cell type]),
-//         score (BED; column 4 = score, e.g. ChromBPNet logFC[, column 5 = variant id]), gene_list (one gene per line)
+//         score (BED; column 4 = score, e.g. ChromBPNet logFC[, column 5 = variant id]), gene_list (one gene per line),
+//         sv_freq (population SV allele frequencies from bin/svfreq_from_vcf.py)
 // Optional path parameters: empty, 'none' or a bare --flag (true/false) mean "not given"
 def optPath(v) { (v instanceof Boolean || !v || v.toString() in ['none', 'null']) ? '' : v.toString() }
 
@@ -86,7 +87,7 @@ def readAnnotResources(String path) {
     def res = lines.drop(1).collect { l ->
         def (n, k, p) = l.split('\t')*.trim()
         if (!(n ==~ /[A-Za-z0-9_]+/)) error "annot_resources: name '${n}' must be letters, digits or _"
-        if (!(k in ['region', 'link', 'score', 'gene_list'])) error "annot_resources: kind must be region, link, score or gene_list (${n}: '${k}')"
+        if (!(k in ['region', 'link', 'score', 'gene_list', 'sv_freq'])) error "annot_resources: kind must be region, link, score, gene_list or sv_freq (${n}: '${k}')"
         [n, k, file(p, checkIfExists: true)]
     }
     if (res*.get(0).unique().size() != res.size()) error "annot_resources: duplicated names"
@@ -209,13 +210,16 @@ workflow {
         def res = readAnnotResources(optPath(params.annot_resources))
         def ccre_path = optPath(params.encode_ccre)
         def annotsv_path = optPath(params.annotsv_dir)
-        def flag = [region: '--regions', link: '--links', score: '--scores', gene_list: '--gene-lists']
+        def flag = [region: '--regions', link: '--links', score: '--scores', gene_list: '--gene-lists', sv_freq: '--sv-freq']
         // built-in masks: repeats and problematic regions (not counted as functional)
         def masks = [['RepeatMasker', optPath(params.rmsk_bed)], ['Blacklist', optPath(params.blacklist_bed)],
                      ['GIAB_FalseDup', optPath(params.giab_dup_bed)], ['hg38_unique', optPath(params.hg38_unique_bed)],
                      ['TandemRepeats', params.mask_trf ? optPath(params.trf_bed) : '']]
                     .findAll { it[1] }.collect { [it[0], 'mask', file(it[1], checkIfExists: true)] }
         res = res + masks
+        // built-in population SV allele frequencies from long reads (CoLoRSdb)
+        def colors = optPath(params.colors_svfreq)
+        if (colors) res = res + [['CoLoRSdb', 'sv_freq', file(colors, checkIfExists: true)]]
         if (res*.get(2)*.name.unique().size() != res.size()) error "annotation: two resource files with the same file name; rename one"
         flag.mask = '--masks'
         def res_args = res.groupBy { it[1] }.collect { k, rs -> flag[k] + ' ' + rs.collect { "${it[0]}=${it[2].name}" }.join(' ') }.join(' ')

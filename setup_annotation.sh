@@ -4,6 +4,7 @@
 #   - ENCODE SCREEN registry of cCREs, version 4         ~100 MB
 #   - RepeatMasker (UCSC hg38) as BED                     ~50 MB
 #   - ENCODE blacklists (Boyle v2 + unified ENCFF356LFX)  <1 MB
+#   - CoLoRSdb v1.2.0 long-read SV allele frequencies      ~40 MB
 #   - GIAB GRCh38 false/collapsed duplications            <1 MB
 #   - hg38 regions not aligned 1:1 to T2T-CHM13 (chain)   download ~100 MB, kept <1 MB
 #   - AnnotSV human annotations + Exomiser data          ~20-30 GB (gnomAD-SV, OMIM, ClinGen, ...)
@@ -98,6 +99,15 @@ if [[ ! -s $uniq ]]; then
         no_1to1_alignment_to_CHM13 $( [[ -s $fai ]] && echo "$fai" )
     grep -vE '_(random|alt)|chrUn|chrEBV|chrM' "$DIR/hg38_unique.tmp.bed" | gzip > "$uniq"
     rm "$DIR/hg38_unique.tmp.bed" "$DIR/grch38-chm13v2.chain"
+fi
+
+# Long-read SV allele frequencies: CoLoRSdb v1.2.0 (PacBio HiFi, pbsv + jasmine; Zenodo 14814308)
+colors=$DIR/CoLoRSdb.GRCh38.v1.2.0.svfreq.tsv.gz
+if [[ ! -s $colors ]]; then
+    echo "Downloading CoLoRSdb v1.2.0 structural variants and extracting allele frequencies"
+    wget -q -O "$DIR/CoLoRSdb.GRCh38.v1.2.0.pbsv.jasmine.vcf.gz" \
+        "https://zenodo.org/records/14814308/files/CoLoRSdb.GRCh38.v1.2.0.pbsv.jasmine.vcf.gz?download=1"
+    python3 bin/svfreq_from_vcf.py "$DIR/CoLoRSdb.GRCh38.v1.2.0.pbsv.jasmine.vcf.gz" "$colors"
 fi
 
 if [[ ! -d $DIR/AnnotSV_annotations/Annotations_Human ]]; then

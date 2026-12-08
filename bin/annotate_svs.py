@@ -22,8 +22,14 @@ For each SV (one record of <cohort>.consensus_joint_sv.vcf.gz):
       prioritized variants with their logFC: number of distinct variants inside the SV and the
       score of largest absolute value (sign kept)
   Gene lists (--gene-lists name=file): listed genes hit directly or through links
-  AnnotSV (--annotsv): ACMG class, ranking score, gnomAD-SV max allele frequency for the SV
-      type, OMIM morbid genes, ClinGen haploinsufficiency / triplosensitivity
+  AnnotSV (--annotsv): ACMG class, ranking score, OMIM morbid genes, ClinGen HI/TS, and the max
+      allele frequency of matching benign SVs of the same type (benign_sv_afmax, with its sources:
+      gnomAD-SV r4 short reads, CMRI / PacBio-CoLoRS / HPRC long reads, DGV, 1000G...; these catalogues
+      only hold common SVs, so a missing value means "no common benign SV", not frequency 0)
+  SV frequency catalogues (--sv-freq name=tsv from svfreq_from_vcf.py, e.g. CoLoRSdb): allele
+      frequency of the matching catalogue SV (all frequencies, rare included). Match: same type
+      (INS and DUP interchangeable); DEL/DUP/INV reciprocal overlap >= --freq-overlap; INS within
+      --freq-refdist bp with size ratio >= --freq-pctsize. Highest AF among matches.
 
 Interval used for each SV: DEL/DUP/INV from POS to END; INS a 1-bp point at POS.
 
@@ -280,6 +286,16 @@ def read_bed(path, label_col=3, celltype_col=None):
     return ch, s, e, lab
 
 
+def benign_source_name(x):
+    """AnnotSV B_*_source entry -> catalogue name."""
+    for prefix, name in (("gnomAD", "gnomAD-SV"), ("CMRI", "CMRI"), ("HPRC", "HPRC"), ("PacBioCoLoRS", "PacBio-CoLoRS"),
+                         ("CLN", "ClinVar"), ("TS40", "ClinGen"), ("HI40", "ClinGen"), ("DDD", "DDD"), ("1000g", "1000G"),
+                         ("IMH", "IMH"), ("dbVar", "dbVar"), ("nsv", "DGV"), ("esv", "DGV"), ("dgv", "DGV")):
+        if x.startswith(prefix):
+            return name
+    return x.split(":")[0]
+
+
 def read_annotsv(path):
     """Per VCF ID: SV-level fields (full rows) and gene-level fields (split rows)."""
     t = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False, low_memory=False)
@@ -290,8 +306,10 @@ def read_annotsv(path):
     out = {}
     for vid, r in full.iterrows():
         d = {"acmg_class": r.get("ACMG_class", ""), "annotsv_score": r.get("AnnotSV_ranking_score", "")}
-        for k in ("B_loss_AFmax", "B_gain_AFmax", "B_ins_AFmax", "B_inv_AFmax"):
-            d[k] = r.get(k, "")
+        for k in ("loss", "gain", "ins", "inv"):
+            d[f"B_{k}_AFmax"] = r.get(f"B_{k}_AFmax", "")
+            src = [x for x in re.split(r"[;,]", r.get(f"B_{k}_source", "")) if x]
+            d[f"B_{k}_source"] = ",".join(sorted(set(benign_source_name(x) for x in src)))
         d["p_phen"] = ";".join(x for x in (r.get("P_loss_phen", ""), r.get("P_gain_phen", "")) if x)[:300]
         out[vid] = d
     if len(split) and "Gene_name" in split.columns:
@@ -320,6 +338,11 @@ def main():
     ap.add_argument("--links", nargs="*", default=[], help="name=bed (column 4 = target gene)")
     ap.add_argument("--scores", nargs="*", default=[],
                     help="name=bed (column 4 = score, optional column 5 = variant id); e.g. ChromBPNet logFC")
+    ap.add_argument("--sv-freq", nargs="*", default=[],
+                    help="name=tsv (svfreq_from_vcf.py output): population SV allele frequencies, e.g. CoLoRSdb")
+    ap.add_argument("--freq-overlap", type=float, default=0.5, help="DEL/DUP/INV: min reciprocal overlap")
+    ap.add_argument("--freq-refdist", type=int, default=500, help="INS: max distance (bp)")
+    ap.add_argument("--freq-pctsize", type=float, default=0.5, help="INS: min size ratio")
     ap.add_argument("--gene-lists", nargs="*", default=[], help="name=file (one gene per line)")
     ap.add_argument("--annotsv", default="")
     ap.add_argument("--gaps", default="", help="BED of assembly gaps, avoided in the random placements")
@@ -392,6 +415,20 @@ def main():
         union.ms, union.me = merge(ps_, pe_)
     allsets = {**extra, **mask_sets}
     link = {n: Features(genome, *read_bed(p, 3, 4)) for n, p in links}
+    freq_sets = {}
+    for n, p in kv_arg(a.sv_freq, "sv-freq"):
+        t_ = pd.read_csv(p, sep="\t", dtype={"chrom": str, "svtype": str, "id": str})
+        t_ = t_[t_["chrom"].isin(genome.offset)].reset_index(drop=True)
+        grp = {}
+        for g_, sub in t_.groupby(np.where(t_["svtype"].isin(["INS", "DUP"]), "INS", t_["svtype"])):
+            sub = sub.reset_index(drop=True)
+            st = sub["start"].to_numpy(np.int64)
+            en = np.where(g_ == "INS", st + 1, np.maximum(sub["end"].to_numpy(np.int64), st + 1))
+            grp[g_] = (Features(genome, sub["chrom"].tolist(), st, en, np.arange(len(sub))),
+                       sub["svlen"].to_numpy(float), sub["af"].to_numpy(float), sub["id"].to_numpy(object),
+                       genome.lin(sub["chrom"], st), genome.lin(sub["chrom"], en))
+        freq_sets[n] = grp
+        print(f"sv-freq {n}: {len(t_):,} SVs")
     score_sets = {}
     for n, p in kv_arg(a.scores, "scores"):
         ch, s0, e0, lab = read_bed(p, 3, 4)          # label = 'score@id' (or 'score')
@@ -470,6 +507,27 @@ def main():
             cols[f"{n}_n"].append(len(lab))
             labs = sorted(set(x for x in lab if x))
             cols[f"{n}_labels"].append(",".join(labs[:50]) + (",..." if len(labs) > 50 else ""))
+        for n, grp in freq_sets.items():
+            g_ = "INS" if t in ("INS", "DUP") else t
+            best, bid, nm = None, "", 0
+            if g_ in grp:
+                fe, flen, faf, fid, fs, fe_ = grp[g_]
+                size = max(1, int(sv.at[i, "size"]))
+                if g_ == "INS":
+                    cand = fe.query(s_ - a.freq_refdist, s_ + a.freq_refdist + 1)
+                    ok = [j for j in cand if abs(fs[j] - s_) <= a.freq_refdist
+                          and min(size, flen[j]) / max(size, flen[j], 1) >= a.freq_pctsize]
+                else:
+                    cand = fe.query(s_, e_)
+                    ok = [j for j in cand
+                          if (min(e_, fe_[j]) - max(s_, fs[j])) / max(e_ - s_, fe_[j] - fs[j], 1) >= a.freq_overlap]
+                nm = len(ok)
+                if ok:
+                    j = max(ok, key=lambda k: faf[k])
+                    best, bid = float(faf[j]), str(fid[j])
+            cols[f"{n}_af"].append(best if best is not None else np.nan)
+            cols[f"{n}_n_match"].append(nm)
+            cols[f"{n}_match"].append(bid)
         for n, fe in score_sets.items():
             hits = fe.query(s_, e_)
             best, ids = None, set()
@@ -522,15 +580,18 @@ def main():
                 af.append(float(x))
             except ValueError:
                 af.append(np.nan)
-        sv["gnomad_sv_afmax"] = af
+        sv["benign_sv_afmax"] = af
+        skey = {"DEL": "B_loss_source", "DUP": "B_gain_source", "INS": "B_ins_source", "INV": "B_inv_source"}
+        sv["benign_sv_source"] = [ann.get(v, {}).get(skey.get(t, ""), "") for v, t in zip(sv["id"], sv["svtype"])]
         for k in ("omim_morbid_genes", "omim_phenotype", "clingen_hi", "clingen_ts", "p_phen"):
             sv[k] = [ann.get(v, {}).get(k, "") for v in sv["id"]]
         print(f"AnnotSV: {sum(v in ann for v in sv['id'])} of {len(sv)} SVs annotated")
 
     # --- candidates -----------------------------------------------------------------------
     rare = sv["n_carriers"] <= a.max_carriers
-    if "gnomad_sv_afmax" in sv:
-        rare &= sv["gnomad_sv_afmax"].isna() | (sv["gnomad_sv_afmax"] < a.rare_af)
+    for c in ["benign_sv_afmax"] + [f"{n}_af" for n in freq_sets]:
+        if c in sv:
+            rare &= sv[c].isna() | (sv[c] < a.rare_af)
     func = sv["region"].isin(["coding_exon", "utr5", "utr3", "promoter", "ncRNA_exon"])
     if "ccre_n" in sv:
         func |= sv["ccre_n"] > 0
@@ -576,6 +637,10 @@ def main():
         info_def += [(f"{n.upper()}_GENES", ".", "String", f"Target genes of {n} elements overlapped"),
                      (f"{n.upper()}_CELLTYPES", ".", "String", f"Cell types of the {n} links of the elements overlapped")]
         vcf_cols += [(f"{n.upper()}_GENES", f"{n}_genes"), (f"{n.upper()}_CELLTYPES", f"{n}_celltypes")]
+    for n in freq_sets:
+        info_def += [(f"{n.upper()}_AF", "1", "Float", f"{n}: allele frequency of the matching SV (highest if several)"),
+                     (f"{n.upper()}_ID", "1", "String", f"{n}: ID of that SV")]
+        vcf_cols += [(f"{n.upper()}_AF", f"{n}_af"), (f"{n.upper()}_ID", f"{n}_match")]
     for n in score_sets:
         info_def += [(f"{n.upper()}_N", "1", "Integer", f"{n}: number of scored variants inside the SV"),
                      (f"{n.upper()}_MAX_LOGFC", "1", "Float", f"{n}: score (logFC) of largest absolute value, sign kept")]
@@ -585,11 +650,12 @@ def main():
         vcf_cols += [(f"GL_{n.upper()}", f"{n}_hit")]
     if "acmg_class" in sv:
         info_def += [("ACMG_CLASS", "1", "String", "AnnotSV ACMG class (1 benign .. 5 pathogenic)"),
-                     ("GNOMAD_SV_AFMAX", "1", "Float", "AnnotSV: max gnomAD-SV allele frequency of matching benign SVs of the same type"),
+                     ("BENIGN_SV_AFMAX", "1", "Float", "AnnotSV: max AF of matching benign SVs of the same type (gnomAD-SV r4, CMRI, PacBio-CoLoRS, HPRC, DGV, 1000G...; common SVs only)"),
+                     ("BENIGN_SV_SOURCE", ".", "String", "AnnotSV: sources of the matching benign SVs"),
                      ("OMIM_MORBID_GENES", ".", "String", "AnnotSV: OMIM morbid genes overlapped")]
-        vcf_cols += [("ACMG_CLASS", "acmg_class"), ("GNOMAD_SV_AFMAX", "gnomad_sv_afmax"), ("OMIM_MORBID_GENES", "omim_morbid_genes")]
+        vcf_cols += [("ACMG_CLASS", "acmg_class"), ("BENIGN_SV_AFMAX", "benign_sv_afmax"), ("BENIGN_SV_SOURCE", "benign_sv_source"), ("OMIM_MORBID_GENES", "omim_morbid_genes")]
     if a.flags:
-        info_def += [("RARE", "0", "Flag", f"<= {a.max_carriers} carriers in the cohort and gnomAD-SV AF < {a.rare_af} (or absent)"),
+        info_def += [("RARE", "0", "Flag", f"<= {a.max_carriers} carriers in the cohort, and benign-SV AF and population AF < {a.rare_af} (or absent)"),
                      ("CANDIDATE", "0", "Flag", "HC, rare and functional (exonic/UTR/promoter, cCRE, extra region or gene list)")]
 
     def fmt(v):
@@ -688,12 +754,13 @@ def main():
     summary = dict(cohort=a.cohort, samples=samples, flags=a.flags, n_svs=len(sv), n_hc=int(sv["hc"].sum()),
                    n_rare_hc=int((sv["hc"] & sv["rare"]).sum()), n_candidates=int(sv["candidate"].sum()),
                    region_counts=sv["region"].value_counts().to_dict(),
-                   resources=dict(gtf=a.gtf, ccre=a.ccre, regions=dict(regions), masks=dict(masks), links=dict(links), scores=dict(kv_arg(a.scores, "scores")),
+                   resources=dict(gtf=a.gtf, ccre=a.ccre, regions=dict(regions), masks=dict(masks), links=dict(links), scores=dict(kv_arg(a.scores, "scores")), sv_freq=dict(kv_arg(a.sv_freq, "sv-freq")),
                                   gene_lists=dict(gene_lists), annotsv=bool(a.annotsv)),
                    extra_regions=list(extra), masks=list(mask_sets) + (["hg38_problem"] if problem else []),
-                   problem_masks=problem, links=list(link), gene_lists=list(glist), scores=list(score_sets),
+                   problem_masks=problem, links=list(link), gene_lists=list(glist), scores=list(score_sets), sv_freq=list(freq_sets),
                    params=dict(promoter_up=a.promoter_up, promoter_down=a.promoter_down, rare_af=a.rare_af,
-                               max_carriers=a.max_carriers, n_shuffle=a.n_shuffle, hc_min_callers=a.hc_min_callers))
+                               max_carriers=a.max_carriers, n_shuffle=a.n_shuffle, hc_min_callers=a.hc_min_callers,
+                               freq_overlap=a.freq_overlap, freq_refdist=a.freq_refdist, freq_pctsize=a.freq_pctsize))
     (out / "tables" / "annot_summary.json").write_text(json.dumps(summary, indent=2, default=str))
     print(json.dumps({k: summary[k] for k in ("n_svs", "n_hc", "n_rare_hc", "n_candidates", "region_counts")}, indent=2))
 
