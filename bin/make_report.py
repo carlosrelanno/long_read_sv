@@ -134,6 +134,37 @@ def plot_calls_per_sample(ps, samples, sets):
     return fig_to_img(fig, "SVs per sample and caller")
 
 
+N_CALLER_COLORS = {1: "#c6dbef", 2: "#4f8fc8", 3: "#08306b"}
+
+
+def plot_callers_fraction(pc, samples, depth=None, n_callers=3):
+    """Per sample: % of its consensus SVs called by 1, 2, ... callers in that sample (FORMAT/CS)."""
+    tab = pc.groupby(["sample", "n_callers"])["n"].sum().unstack(fill_value=0) \
+        .reindex(index=samples, columns=range(1, n_callers + 1), fill_value=0)
+    pct = 100 * tab.div(tab.sum(axis=1).replace(0, np.nan), axis=0)
+    labels = [f"{s} ({depth[s]:.0f}x)" if depth and s in depth and pd.notna(depth[s]) else s for s in samples]
+    fig, ax = plt.subplots(figsize=(max(7, 0.55 * len(samples) + 2.5), 4.0))
+    bottom = np.zeros(len(samples))
+    for k in range(1, n_callers + 1):
+        v = pct[k].fillna(0).values
+        ax.bar(range(len(samples)), v, bottom=bottom, width=0.75, color=N_CALLER_COLORS.get(k, "#999"),
+               label=f"{k} caller{'s' if k > 1 else ''}")
+        for i, (b, x) in enumerate(zip(bottom, v)):
+            if x >= 8:
+                ax.text(i, b + x / 2, f"{x:.0f}", ha="center", va="center", fontsize=7,
+                        color="white" if k > 1 else "#333")
+        bottom += v
+    ax.set_xticks(range(len(samples)), labels, rotation=45 if len(samples) > 6 else 0,
+                  ha="right" if len(samples) > 6 else "center", fontsize=8)
+    ax.set_ylim(0, 100)
+    ax.set_ylabel("% of the sample's consensus SVs")
+    ax.set_title("Number of callers supporting each SV in the sample")
+    ax.legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1))
+    style(ax)
+    fig.tight_layout()
+    return fig_to_img(fig, "Number of callers per SV, per sample"), pct
+
+
 def plot_supp(cl, callers, hc_min):
     fig, axes = plt.subplots(1, 3, figsize=(14, 3.8))
     # SUPP by type
@@ -335,6 +366,20 @@ def main():
              f"{int(info.get('max_sv_len', 0)):,} bp, no BND). <b>consensus</b>: merged SVs called by ≥1 caller in "
              f"the sample; <b>hc consensus</b>: called by ≥{hc_min} callers in the sample (FORMAT/FT = PASS).</p>")
     h.append(plot_calls_per_sample(ps, samples, sets))
+    pcf = Path(a.tables) / "per_sample_callers.tsv"
+    if pcf.exists():
+        pc = pd.read_csv(pcf, sep="\t")
+        if len(pc):
+            depth = dict(zip(qc["sample_id"], qc["mean_depth"]))
+            img, pct = plot_callers_fraction(pc, samples, depth, len(callers))
+            h.append("<h3>Number of callers per SV, per sample</h3>")
+            h.append("<p class='note'>For each sample, its consensus SVs (non-reference genotype in ≥1 caller) split by "
+                     "how many callers call the SV in that sample (FORMAT/CS). Mean depth next to each sample name.</p>")
+            h.append(img)
+            pt = pct.round(1).reset_index().rename(columns={"sample": "sample_id"})
+            pt.columns = [str(c) for c in pt.columns]
+            h.append(table(pt, [("sample_id", "Sample", "str")] +
+                           [(str(k), f"{k} caller{'s' if k > 1 else ''} (%)", "f1") for k in range(1, len(callers) + 1)]))
     if len(bytype):
         bt = bytype.reindex(samples).fillna(0).astype(int)
         cols = [(f"{st}|{t}", f"{'HC' if st == 'hc_consensus' else 'Cons.'} {t}", "int")
