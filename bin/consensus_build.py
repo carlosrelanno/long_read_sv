@@ -106,6 +106,7 @@ def main():
     # --- build records -----------------------------------------------------------------
     records, cl_rows = [], []
     per_sample = Counter()        # (sample, set, svtype) -> n
+    per_sample_cs = Counter()     # (sample, number of callers in the sample, svtype) -> n
     for cl, g in sites.groupby("cluster", sort=False):
         g = g.assign(_r=g["caller"].map(rank)).sort_values("_r")
         g = g.drop_duplicates("caller")            # never more than one per caller (--gt all)
@@ -129,6 +130,7 @@ def main():
             if cs:
                 n_called += 1
                 per_sample[(s, "consensus", rep.svtype)] += 1
+                per_sample_cs[(s, cs, rep.svtype)] += 1
             if cs >= a.hc_min_callers:
                 n_hc += 1
         supp = len(supp_callers)
@@ -196,6 +198,9 @@ def main():
                     per_sample[(s, c, t)] += 1
     ps = pd.DataFrame([{"sample": s, "set": st, "svtype": t, "n": n} for (s, st, t), n in per_sample.items()])
     ps.to_csv(out / "tables" / "per_sample_counts.tsv", sep="\t", index=False)
+    pd.DataFrame([{"sample": s, "n_callers": k, "svtype": t, "n": n} for (s, k, t), n in per_sample_cs.items()],
+                 columns=["sample", "n_callers", "svtype", "n"]) \
+        .to_csv(out / "tables" / "per_sample_callers.tsv", sep="\t", index=False)
     summary = {
         "samples": samples, "callers": prio, "hc_min_callers": a.hc_min_callers,
         "sites_per_caller": {c: int((sites["caller"] == c).sum()) for c in prio},
