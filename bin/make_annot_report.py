@@ -245,6 +245,8 @@ def main():
     ap.add_argument("--tables", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--max-candidates", type=int, default=500)
+    ap.add_argument("--gene-list-tables", default="",
+                    help="comma-separated gene lists that get an SV table (default: lists whose name starts with CHD)")
     a = ap.parse_args()
 
     tdir = Path(a.tables)
@@ -264,6 +266,8 @@ def main():
     samples = summ["samples"]
     extras, links, glists = summ["extra_regions"], summ["links"], summ["gene_lists"]
     masks = summ.get("masks", [])
+    table_lists = [x for x in a.gene_list_tables.split(",") if x] or \
+        [x for x in summ.get("gene_lists", []) if x.upper().startswith("CHD")]
     scores = summ.get("scores", [])
     freqs = summ.get("sv_freq", [])
     p = summ["params"]
@@ -274,7 +278,7 @@ def main():
          f"<h1>SV annotation report — {html.escape(summ['cohort'])}</h1>",
          f"<p class='sub'>{len(samples)} samples · generated {datetime.now():%Y-%m-%d %H:%M}</p>",
          "<nav><a href='#regions'>Genomic regions</a>" + ("<a href='#masks'>Repeats</a>" if masks else "") + "<a href='#enrichment'>Enrichment</a><a href='#samples'>Per sample</a>"
-         "<a href='#rarity'>Rarity</a><a href='#genes'>Genes</a>" + ("<a href='#candidates'>Candidates</a>" if flags else "") +
+         "<a href='#rarity'>Rarity</a><a href='#genes'>Genes</a>" + ("<a href='#genelists'>Gene lists</a>" if glists else "") + "" + ("<a href='#candidates'>Candidates</a>" if flags else "") +
          "<a href='#methods'>Methods</a></nav>"]
     cards = [("Consensus SVs", summ["n_svs"]), ("HC SVs", summ["n_hc"])]
     if "hg38_problem_n" in sv:
@@ -496,22 +500,89 @@ def main():
             gcols.append(("min_af", "Min. AF", "af"))
         gcols += [("hg38_problem", "hg38-problematic", "str"), ("carriers", "Samples", "list")]
         h.append(html_table(gr.head(300), gcols + [(c, c, "str") for c in flag_cols]))
-    for n in glists:
-        dd = sv[sv["hc"] & ((sv[f"{n}_hit"] != "") | (sv.get(f"{n}_via_links", pd.Series("", index=sv.index)) != ""))]
-        h.append(f"<h3>Gene list: {html.escape(n)}</h3><p class='note'>{len(dd):,} HC SVs hit a listed gene directly "
-                 f"or (if links are given) through a linked element.</p>")
-        um = unmatched[unmatched["gene_list"] == n] if len(unmatched) else unmatched
-        if len(um):
-            h.append(f"<p class='note'><b>{len(um)} symbols of this list cannot match</b> (absent from the GTF, e.g. "
-                     f"old aliases, or not protein-coding/lncRNA): {html.escape(', '.join(um['gene'].head(40)))}"
-                     f"{', …' if len(um) > 40 else ''}. Full list: <code>tables/annot_gene_list_unmatched.tsv</code>.</p>")
-        if len(dd):
-            cols = [("id", "SV", "str"), ("chrom", "Chrom", "str"), ("pos", "Pos", "int"), ("svtype", "Type", "str"),
-                    ("size", "Size", "int"), ("region", "Region", "str"), (f"{n}_hit", "Listed genes hit", "list")]
-            if f"{n}_via_links" in dd:
-                cols.append((f"{n}_via_links", "Listed genes via links", "list"))
-            cols += [("n_carriers", "Carriers", "int"), ("carriers", "Samples", "list"), ("carriers_hc", "Samples ≥2 callers", "list")]
-            h.append(html_table(dd.head(300), cols))
+    # --- gene lists: how many listed genes the HC SVs reach (gene body / linked enhancer)
+    if glists:
+        hc = sv[sv["hc"]]
+        sizes = summ.get("gene_list_sizes", {})
+        has_links = any(f"{n}_via_links" in sv for n in glists)
+        rows = []
+        for n in glists:
+            gset = lambda col: set(",".join(hc[col]).split(",")) - {""} if col in hc else set()
+            direct, linked = gset(f"{n}_hit"), gset(f"{n}_via_links")
+            sv_direct = hc[f"{n}_hit"] != ""
+            sv_link = (hc[f"{n}_via_links"] != "") if f"{n}_via_links" in hc else pd.Series(False, index=hc.index)
+            rows.append(dict(list=n, size=sizes.get(n, np.nan), genes_direct=len(direct),
+                             genes_links_only=len(linked - direct), genes_any=len(direct | linked),
+                             svs_direct=int(sv_direct.sum()), svs_links_only=int((sv_link & ~sv_direct).sum()),
+                             svs_any=int((sv_direct | sv_link).sum())))
+        gl = pd.DataFrame(rows)
+        gl["pct_genes"] = 100 * gl["genes_any"] / gl["size"]
+        h.append("<h2 id='genelists'>Gene lists</h2>")
+        h.append("<p class='note'>Genes of each list reached by HC SVs: <b>gene body</b> = the SV overlaps the gene "
+                 "(exons or introns); <b>linked enhancer</b> = the SV overlaps an element linked to the gene in any "
+                 "element–gene link set (" + html.escape(", ".join(links)) + "), counted only if the gene body is not "
+                 "also hit. Right: number of HC SVs that reach ≥1 listed gene each way.</p>")
+        fig, axes = plt.subplots(1, 2, figsize=(11, 0.45 * len(gl) + 1.6))
+        y = np.arange(len(gl))
+        for ax, (a1, a2, xl) in zip(axes, (("genes_direct", "genes_links_only", "Listed genes reached"),
+                                            ("svs_direct", "svs_links_only", "HC SVs"))):
+            ax.barh(y, gl[a1], color="#08306b", height=0.6, label="gene body")
+            ax.barh(y, gl[a2], left=gl[a1], color="#6baed6", height=0.6, label="linked enhancer only")
+            for i, r in gl.iterrows():
+                tot = r[a1] + r[a2]
+                lab = f"{tot:,}"
+                if a1 == "genes_direct" and pd.notna(r["size"]) and r["size"]:
+                    lab += f" / {int(r['size']):,} ({100 * tot / r['size']:.0f}%)"
+                ax.text(tot, i, " " + lab, va="center", fontsize=8)
+            ax.set_yticks(y, gl["list"])
+            ax.invert_yaxis()
+            ax.set_xlabel(xl)
+            ax.set_xlim(0, max(1, (gl[a1] + gl[a2]).max()) * 1.35)
+            style(ax, "x")
+        axes[0].set_title("Listed genes reached by HC SVs")
+        axes[1].set_title("HC SVs reaching a listed gene")
+        fig.tight_layout(rect=(0, 0, 1, 0.9) if has_links else None)
+        if has_links:
+            fig.legend(*axes[0].get_legend_handles_labels(), frameon=False, fontsize=8, ncol=2,
+                       loc="upper center", bbox_to_anchor=(0.5, 1.0))
+        h.append(fig_to_img(fig, "Gene lists reached by HC SVs"))
+        h.append(html_table(gl, [("list", "List", "str"), ("size", "Genes in list", "int"),
+                                 ("genes_direct", "Genes: gene body", "int"), ("genes_links_only", "Genes: linked only", "int"),
+                                 ("genes_any", "Genes: any", "int"), ("pct_genes", "% of list", "f1"),
+                                 ("svs_direct", "HC SVs: gene body", "int"), ("svs_links_only", "HC SVs: linked only", "int")], cls=""))
+        for n in glists:
+            um = unmatched[unmatched["gene_list"] == n] if len(unmatched) else unmatched
+            if len(um):
+                h.append(f"<p class='note'><b>{html.escape(n)}: {len(um)} symbols cannot match</b> (absent from the GTF, "
+                         f"e.g. old aliases, or not protein-coding/lncRNA): {html.escape(', '.join(um['gene'].head(40)))}"
+                         f"{', …' if len(um) > 40 else ''}. Full list: <code>tables/annot_gene_list_unmatched.tsv</code>.</p>")
+        # SV tables only for the lists chosen with --gene-list-tables (default: names starting with CHD)
+        for n in [x for x in glists if x in table_lists]:
+            dd = hc[(hc[f"{n}_hit"] != "") | ((hc[f"{n}_via_links"] != "") if f"{n}_via_links" in hc else False)]
+            h.append(f"<h3>HC SVs reaching {html.escape(n)} genes ({len(dd):,})</h3>")
+            if len(dd):
+                dd = dd.assign(_d=(dd[f"{n}_hit"] == "")).sort_values(["_d", "n_carriers", "chrom", "pos"])
+                cols = [("id", "SV", "str"), ("chrom", "Chrom", "str"), ("pos", "Pos", "int"), ("svtype", "Type", "str"),
+                        ("size", "Size", "int"), ("supp", "Callers", "int"), ("region", "Region", "str"),
+                        (f"{n}_hit", "Listed genes (gene body)", "list")]
+                if f"{n}_via_links" in dd:
+                    cols.append((f"{n}_via_links", "Listed genes (linked)", "list"))
+                # links: only the gene@celltype pairs of listed genes
+                listed = [set(filter(None, f"{a_},{b_}".split(","))) for a_, b_ in
+                          zip(dd[f"{n}_hit"], dd[f"{n}_via_links"] if f"{n}_via_links" in dd else [""] * len(dd))]
+                for x in links:
+                    if f"{x}_gene_celltypes" in dd:
+                        dd[f"_{x}"] = [",".join(p_ for p_ in v.split(",") if p_.split("@")[0] in g_)
+                                       for v, g_ in zip(dd[f"{x}_gene_celltypes"], listed)]
+                cols += [(f"_{x}", f"{x} (listed gene@cell type)", "list") for x in links if f"_{x}" in dd]
+                if "benign_sv_afmax" in dd:
+                    cols.append(("benign_sv_afmax", "Benign SV AF", "af"))
+                cols += [(f"{x}_af", f"{x} AF", "af") for x in freqs]
+                if "hg38_problem_labels" in dd:
+                    cols.append(("hg38_problem_labels", "hg38-problematic", "list"))
+                cols += [("n_carriers", "Carriers", "int"), ("carriers", "Samples", "list")]
+                h.append(f"<p class='note'>Gene-body hits first, then linked-enhancer only; fewest carriers first.</p>")
+                h.append(html_table(dd, cols))
 
     # --- candidates (only with --flags)
     if flags:

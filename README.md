@@ -137,6 +137,8 @@ columns `name`, `kind` and `path`.
   (a header line is skipped). The output gives the target genes and cell types of the elements
   overlapped, and `gene@celltype` pairs in the table.
 - `gene_list`: one gene per line. The output gives the listed genes hit, directly or through links.
+  The report shows, per list, how many listed genes the HC SVs reach (gene body or linked enhancer),
+  and an SV table only for the lists whose name starts with `CHD` (change with `--annot_gene_list_tables`).
 
 **Enrichment:** the report compares the fraction of SVs in each region or feature with the same
 SVs placed at random on the same chromosome, with the same size and avoiding assembly gaps

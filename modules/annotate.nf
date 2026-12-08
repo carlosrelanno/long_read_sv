@@ -123,7 +123,8 @@ process ANNOT_REPORT {
 
     script:
     """
-    make_annot_report.py --annotation ${table} --tables ${tables} --out ${params.cohort}_sv_annotation_report.html
+    make_annot_report.py --annotation ${table} --tables ${tables} --out ${params.cohort}_sv_annotation_report.html \\
+        ${params.annot_gene_list_tables ? "--gene-list-tables ${params.annot_gene_list_tables}" : ''}
     """
 
     stub:
