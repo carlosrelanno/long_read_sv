@@ -253,6 +253,8 @@ def main():
         sv[c] = sv[c] == "True" if c in sv else False
     enr = pd.read_csv(tdir / "annot_enrichment.tsv", sep="\t")
     sc = pd.read_csv(tdir / "annot_sample_counts.tsv", sep="\t")
+    uf = tdir / "annot_gene_list_unmatched.tsv"
+    unmatched = pd.read_csv(uf, sep="\t") if uf.exists() else pd.DataFrame(columns=["gene_list", "gene", "problem"])
     samples = summ["samples"]
     extras, links, glists = summ["extra_regions"], summ["links"], summ["gene_lists"]
     masks = summ.get("masks", [])
@@ -451,6 +453,11 @@ def main():
         dd = sv[sv["hc"] & ((sv[f"{n}_hit"] != "") | (sv.get(f"{n}_via_links", pd.Series("", index=sv.index)) != ""))]
         h.append(f"<h3>Gene list: {html.escape(n)}</h3><p class='note'>{len(dd):,} HC SVs hit a listed gene directly "
                  f"or (if links are given) through a linked element.</p>")
+        um = unmatched[unmatched["gene_list"] == n] if len(unmatched) else unmatched
+        if len(um):
+            h.append(f"<p class='note'><b>{len(um)} symbols of this list cannot match</b> (absent from the GTF, e.g. "
+                     f"old aliases, or not protein-coding/lncRNA): {html.escape(', '.join(um['gene'].head(40)))}"
+                     f"{', …' if len(um) > 40 else ''}. Full list: <code>tables/annot_gene_list_unmatched.tsv</code>.</p>")
         if len(dd):
             cols = [("id", "SV", "str"), ("chrom", "Chrom", "str"), ("pos", "Pos", "int"), ("svtype", "Type", "str"),
                     ("size", "Size", "int"), ("region", "Region", "str"), (f"{n}_hit", "Listed genes hit", "list")]

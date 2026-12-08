@@ -15,3 +15,10 @@ samples*.tsv
 # slurm logs
 slurm-*.out
 *.err
+# run logs, backups and local files (not pipeline code)
+*.out
+*.bak
+__pycache__/
+bam_inventory.tsv
+explore_bams.sh
+annot_resources_*.tsv

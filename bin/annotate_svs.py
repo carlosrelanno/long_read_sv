@@ -398,6 +398,23 @@ def main():
         score_sets[n] = Features(genome, ch, s0, e0, lab)
         print(f"scores {n}: {len(score_sets[n]):,} variants")
     glist = {n: set(x.strip().split("\t")[0] for x in op(p) if x.strip() and not x.startswith("#")) for n, p in gene_lists}
+    # gene-list symbols that cannot match: absent from the GTF (old aliases, other naming) or of a
+    # gene type other than protein_coding/lncRNA (only these are reported as overlapped genes)
+    gtf_type = {}
+    for g_, t_ in zip(gname, gtype):
+        gtf_type.setdefault(g_, t_)
+    unmatched = []
+    for n, gl in glist.items():
+        missing = sorted(g_ for g_ in gl if g_ not in gtf_type)
+        other = sorted(g_ for g_ in gl if g_ in gtf_type and gtf_type[g_] not in ("protein_coding", "lncRNA"))
+        unmatched += [dict(gene_list=n, gene=g_, problem="not in GTF (old alias?)") for g_ in missing]
+        unmatched += [dict(gene_list=n, gene=g_, problem=f"gene type {gtf_type[g_]}") for g_ in other]
+        if missing or other:
+            print(f"WARNING gene list {n}: {len(missing)} of {len(gl)} symbols not in the GTF"
+                  + (f" ({', '.join(missing[:15])}{', ...' if len(missing) > 15 else ''})" if missing else "")
+                  + (f"; {len(other)} not protein-coding/lncRNA" if other else ""))
+    pd.DataFrame(unmatched, columns=["gene_list", "gene", "problem"]).to_csv(
+        out / "tables" / "annot_gene_list_unmatched.tsv", sep="\t", index=False)
 
     # --- region category (vectorised) ------------------------------------------------
     def categorise(qs_, qe_):
