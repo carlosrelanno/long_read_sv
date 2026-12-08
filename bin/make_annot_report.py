@@ -24,7 +24,7 @@ AF_BINS = [("absent", None), ("< 0.1%", 0.001), ("0.1–1%", 0.01), ("1–5%", 0
 AF_COLORS = ["#1a6e8c", "#5aa6c2", "#a9d2e2", "#e0c58a", "#c98a2b"]
 EXTRA_CSS = """
 table.sortable th{cursor:pointer}table.sortable th:hover{color:var(--accent)}
-td.l{text-align:left;white-space:normal;max-width:260px}
+td.l{text-align:left;white-space:normal;max-width:260px;overflow-wrap:anywhere;word-break:break-word}
 """
 SORT_JS = """
 document.querySelectorAll('table.sortable').forEach(t=>{t.querySelectorAll('th').forEach((th,i)=>{let asc=true;
@@ -113,35 +113,40 @@ def plot_sample_regions(sc, samples, flags):
     return fig_to_img(fig, "HC SVs per sample by region")
 
 
-def plot_rarity(sv):
-    d = sv[sv["hc"]]
-    has_af = "gnomad_sv_afmax" in d and d["gnomad_sv_afmax"].notna().any() or "acmg_class" in d
-    if not has_af:
-        return ""
-    fig, axes = plt.subplots(1, 3, figsize=(12, 2.9))
-    types = [t for t in TYPE_ORDER if (d["svtype"] == t).any()]
-    # gnomAD-SV
-    a = axes[0]
+def af_bars(ax, d, col, types, title):
+    """Stacked fraction of SVs per type by allele-frequency bin of column col."""
     left = np.zeros(len(types))
-    if "gnomad_sv_afmax" in d:
-        for (lab, hi), col in zip(AF_BINS, AF_COLORS):
-            prev = [b for b in AF_BINS if b[1] is not None and b[1] < (hi or 0)]
-            lo = max((b[1] for b in prev), default=0)
-            v = []
-            for t in types:
-                x = d.loc[d["svtype"] == t, "gnomad_sv_afmax"]
-                m = x.isna() if hi is None else (x >= lo) & (x < hi)
-                v.append(m.mean() if len(x) else 0)
-            a.barh(types, v, left=left, color=col, label=lab, height=0.65)
-            left += np.array(v)
-        a.set_xlim(0, 1)
-        a.legend(frameon=False, fontsize=7.5, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.25))
-    a.set_title("gnomAD-SV frequency (HC)")
-    a.set_xlabel("Fraction of SVs")
-    a.invert_yaxis()
-    style(a, "x")
+    for (lab, hi), color in zip(AF_BINS, AF_COLORS):
+        prev = [b for b in AF_BINS if b[1] is not None and b[1] < (hi or 0)]
+        lo = max((b[1] for b in prev), default=0)
+        v = []
+        for t in types:
+            x = d.loc[d["svtype"] == t, col]
+            m = x.isna() if hi is None else (x >= lo) & (x < hi)
+            v.append(m.mean() if len(x) else 0)
+        ax.barh(types, v, left=left, color=color, label=lab, height=0.65)
+        left += np.array(v)
+    ax.set_xlim(0, 1)
+    ax.legend(frameon=False, fontsize=7.5, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.25))
+    ax.set_title(title)
+    ax.set_xlabel("Fraction of SVs")
+    ax.invert_yaxis()
+    style(ax, "x")
+
+
+def plot_rarity(sv, freqs):
+    d = sv[sv["hc"]]
+    af_panels = ([("benign_sv_afmax", "Benign SV max AF (AnnotSV)")] if "benign_sv_afmax" in d else []) + \
+        [(f"{n}_af", f"{n} AF") for n in freqs]
+    if not af_panels and "acmg_class" not in d:
+        return ""
+    n = len(af_panels) + 2
+    fig, axes = plt.subplots(1, n, figsize=(4 * n, 2.9))
+    types = [t for t in TYPE_ORDER if (d["svtype"] == t).any()]
+    for ax, (col, title) in zip(axes, af_panels):
+        af_bars(ax, d, col, types, title + " (HC)")
     # cohort carriers
-    a = axes[1]
+    a = axes[len(af_panels)]
     nc = d["n_carriers"].clip(upper=10)
     bins = np.arange(0.5, 11.5, 1)
     for t in types:
@@ -153,7 +158,7 @@ def plot_rarity(sv):
     a.legend(frameon=False, fontsize=8)
     style(a)
     # ACMG
-    a = axes[2]
+    a = axes[-1]
     if "acmg_class" in d:
         cls = ["1", "2", "3", "4", "5"]
         bottom = np.zeros(len(cls))
@@ -216,20 +221,21 @@ def plot_labels(sv, name, col=None, what="label", xlabel="HC SVs overlapping ≥
 
 
 def html_table(df, cols, cls="sortable"):
-    out = [f'<table class="{cls}"><thead><tr>'] + [f"<th>{html.escape(h)}</th>" for _, h, _ in cols] + ["</tr></thead><tbody>"]
+    out = [f'<div style="overflow-x:auto"><table class="{cls}"><thead><tr>'] + [f"<th>{html.escape(h)}</th>" for _, h, _ in cols] + ["</tr></thead><tbody>"]
     for _, r in df.iterrows():
         cells = []
         for c, _, k in cols:
             v = r.get(c, "")
             if k == "list":
-                txt = html.escape(str(v)) if isinstance(v, str) and v else "–"
+                txt = html.escape(str(v).replace(",", ", ")) if isinstance(v, str) and v else "–"
                 if len(txt) > 140:
                     txt = txt[:140] + "…"
                 cells.append(f'<td class="l">{txt}</td>')
             else:
-                cells.append(f'<td data-v="{"" if pd.isna(v) else v}">{fmt(v, k)}</td>')
+                txt = ("–" if pd.isna(v) else f"{v:.2g}") if k == "af" else fmt(v, k)
+                cells.append(f'<td data-v="{"" if pd.isna(v) else v}">{txt}</td>')
         out.append("<tr>" + "".join(cells) + "</tr>")
-    out.append("</tbody></table>")
+    out.append("</tbody></table></div>")
     return "".join(out)
 
 
@@ -245,7 +251,7 @@ def main():
     summ = json.loads((tdir / "annot_summary.json").read_text())
     sv = pd.read_csv(a.annotation, sep="\t", dtype=str, keep_default_na=False)
     num = ["pos", "end", "size", "supp", "n_carriers", "n_carriers_hc", "cohort_af", "nearest_gene_dist",
-           "gnomad_sv_afmax", "annotsv_score"] + [c for c in sv.columns if c.endswith(("_n", "_frac", "_max_logfc"))]
+           "benign_sv_afmax", "annotsv_score"] + [c for c in sv.columns if c.endswith(("_n", "_frac", "_max_logfc", "_af", "_n_match"))]
     for c in num:
         if c in sv:
             sv[c] = pd.to_numeric(sv[c], errors="coerce")
@@ -259,6 +265,7 @@ def main():
     extras, links, glists = summ["extra_regions"], summ["links"], summ["gene_lists"]
     masks = summ.get("masks", [])
     scores = summ.get("scores", [])
+    freqs = summ.get("sv_freq", [])
     p = summ["params"]
     flags = summ.get("flags", False)
 
@@ -408,10 +415,37 @@ def main():
 
     # --- rarity
     h.append("<h2 id='rarity'>Rarity and clinical classification</h2>")
+    h.append("<p class='note'><b>Benign SV max AF</b> (AnnotSV): highest allele frequency among benign SVs of the same "
+             "type that fully overlap the SV, from gnomAD-SV r4 (short reads), CMRI, PacBio-CoLoRS and HPRC (long reads), "
+             "DGV, 1000 Genomes and others. These catalogues keep only common SVs (AF ≥ 1–5 %), so ‘absent’ means "
+             "no common benign SV, not frequency 0."
+             + ("".join(f" <b>{html.escape(n)} AF</b>: allele frequency of the matching SV in that population catalogue "
+                        f"(all frequencies; DEL/DUP/INV ≥ {int(100 * p.get('freq_overlap', 0.5))} % reciprocal overlap, "
+                        f"INS within {p.get('freq_refdist', 500)} bp and ≥ {int(100 * p.get('freq_pctsize', 0.5))} % size "
+                        f"similarity); ‘absent’ = not seen there." for n in freqs))
+             + "</p>")
     if flags:
-        h.append(f"<p class='note'>Rare: ≤ {p['max_carriers']} carriers in the cohort and gnomAD-SV max AF &lt; {p['rare_af']} "
-             f"(or absent), from AnnotSV.</p>")
-    h.append(plot_rarity(sv) or "<p class='note'>AnnotSV was not run: no gnomAD-SV or ACMG annotation.</p>")
+        h.append(f"<p class='note'>Rare: ≤ {p['max_carriers']} carriers in the cohort, and benign-SV AF and population AF "
+                 f"&lt; {p['rare_af']} (or absent).</p>")
+    h.append(plot_rarity(sv, freqs) or "<p class='note'>AnnotSV was not run: no allele frequency or ACMG annotation.</p>")
+    if "acmg_class" in sv:
+        ac = sv[sv["hc"] & sv["acmg_class"].isin(["4", "5"])].copy()
+        h.append(f"<h3>HC SVs with AnnotSV ACMG class 4–5 ({len(ac):,})</h3>")
+        if len(ac):
+            ac = ac.sort_values(["acmg_class", "n_carriers"], ascending=[False, True])
+            cols = [("id", "SV", "str"), ("chrom", "Chrom", "str"), ("pos", "Pos", "int"), ("svtype", "Type", "str"),
+                    ("size", "Size", "int"), ("supp", "Callers", "int"), ("acmg_class", "ACMG", "str"),
+                    ("region", "Region", "str"), ("genes", "Genes", "list")]
+            for c, lab in (("omim_morbid_genes", "OMIM morbid"), ("clingen_hi", "ClinGen HI"), ("clingen_ts", "ClinGen TS")):
+                if c in ac:
+                    cols.append((c, lab, "list"))
+            if "benign_sv_afmax" in ac:
+                cols.append(("benign_sv_afmax", "Benign SV AF", "af"))
+            cols += [(f"{n}_af", f"{n} AF", "af") for n in freqs]
+            if "hg38_problem_labels" in ac:
+                cols.append(("hg38_problem_labels", "hg38-problematic", "list"))
+            cols += [("n_carriers", "Carriers", "int"), ("carriers", "Samples", "list")]
+            h.append(html_table(ac, cols))
 
     # --- genes
     h.append("<h2 id='genes'>Genes</h2>")
@@ -426,14 +460,20 @@ def main():
             continue
         for g, dd in sub.assign(g=sub[col].str.split(",")).explode("g").groupby("g"):
             car = sorted(set(",".join(dd["carriers"]).split(",")) - {""})
+            afs = [dd[c] for c in ["benign_sv_afmax"] + [f"{n}_af" for n in freqs] if c in dd]
             gr.append({"gene": g, "hit": lab, "n_svs": len(dd), "types": ",".join(sorted(set(dd["svtype"]))),
-                       "carriers": ",".join(car), "n_carriers": len(car)})
+                       "carriers": ",".join(car), "n_carriers": len(car),
+                       "min_carriers": int(dd["n_carriers"].min()),
+                       "min_af": pd.concat(afs, axis=1).max(axis=1).min() if afs else np.nan,
+                       "problem": bool((dd["hg38_problem_n"] > 0).any()) if "hg38_problem_n" in dd else False})
     gr = pd.DataFrame(gr)
     if len(gr):
         gr = gr.groupby("gene").agg(hit=("hit", lambda x: ", ".join(sorted(set(x)))), n_svs=("n_svs", "max"),
                                     types=("types", lambda x: ",".join(sorted(set(",".join(x).split(","))))),
                                     carriers=("carriers", lambda x: ",".join(sorted(set(",".join(x).split(",")) - {""}))),
-                                    n_carriers=("n_carriers", "max")).reset_index()
+                                    n_carriers=("n_carriers", "max"), min_carriers=("min_carriers", "min"),
+                                    min_af=("min_af", "min"), problem=("problem", "any")).reset_index()
+        gr["hg38_problem"] = gr["problem"].map({True: "yes", False: ""})
         for n in glists:
             listed = set(",".join(sv[f"{n}_hit"]).split(",")) - {""}
             gr[n] = gr["gene"].isin(listed).map({True: "yes", False: ""})
@@ -441,14 +481,21 @@ def main():
             om = set(",".join(sv["omim_morbid_genes"]).split(",")) - {""}
             gr["OMIM morbid"] = gr["gene"].isin(om).map({True: "yes", False: ""})
         flag_cols = [n for n in glists] + (["OMIM morbid"] if "OMIM morbid" in gr else [])
-        if flag_cols:
-            gr["_k"] = (gr[flag_cols] == "yes").sum(axis=1)
-            gr = gr.sort_values(["_k", "n_carriers"], ascending=[False, False])
-        h.append(f"<p class='note'>Genes hit by {'rare ' if flags else ''}HC SVs in coding exons, promoters, or fully deleted/duplicated "
-                 f"({len(gr):,} genes; first 300 shown, flagged genes first).</p>")
-        h.append(html_table(gr.head(300), [("gene", "Gene", "str"), ("hit", "Hit", "list"), ("n_svs", "SVs", "int"),
-                                           ("types", "Types", "str"), ("n_carriers", "Carriers", "int"), ("carriers", "Samples", "list")] +
-                            [(c, c, "str") for c in flag_cols]))
+        gr["_k"] = (gr[flag_cols] == "yes").sum(axis=1) if flag_cols else 0
+        gr["_a"] = gr["min_af"].fillna(-1)
+        gr = gr.sort_values(["_k", "problem", "min_carriers", "_a"], ascending=[False, True, True, True])
+        h.append(f"<p class='note'>Genes hit by {'rare ' if flags else ''}HC SVs in coding exons, promoters, or fully "
+                 f"deleted/duplicated ({len(gr):,} genes; first 300 shown). Order: genes in a list or OMIM first, then SVs "
+                 f"outside hg38-problematic regions, then fewest carriers and lowest population AF. "
+                 f"<b>Min. carriers</b>: carriers of the rarest SV hitting the gene; <b>Min. AF</b>: lowest allele "
+                 f"frequency (benign-SV / population catalogue, highest of the two per SV) among those SVs. "
+                 f"Click a column to sort.</p>")
+        gcols = [("gene", "Gene", "str"), ("hit", "Hit", "list"), ("n_svs", "SVs", "int"), ("types", "Types", "str"),
+                 ("min_carriers", "Min. carriers", "int"), ("n_carriers", "Carriers (any SV)", "int")]
+        if gr["min_af"].notna().any():
+            gcols.append(("min_af", "Min. AF", "af"))
+        gcols += [("hg38_problem", "hg38-problematic", "str"), ("carriers", "Samples", "list")]
+        h.append(html_table(gr.head(300), gcols + [(c, c, "str") for c in flag_cols]))
     for n in glists:
         dd = sv[sv["hc"] & ((sv[f"{n}_hit"] != "") | (sv.get(f"{n}_via_links", pd.Series("", index=sv.index)) != ""))]
         h.append(f"<h3>Gene list: {html.escape(n)}</h3><p class='note'>{len(dd):,} HC SVs hit a listed gene directly "
@@ -482,8 +529,9 @@ def main():
             cols.append(("ccre_classes", "cCREs", "list"))
         cols += [(f"{n}_labels", n, "list") for n in extras] + [(f"{n}_genes", n, "list") for n in links]
         cols += [(f"{n}_hit", n, "list") for n in glists]
-        if "gnomad_sv_afmax" in cand:
-            cols += [("gnomad_sv_afmax", "gnomAD AF", "f3"), ("acmg_class", "ACMG", "str"), ("omim_morbid_genes", "OMIM morbid", "list")]
+        if "benign_sv_afmax" in cand:
+            cols += [("benign_sv_afmax", "Benign SV AF", "af"), ("acmg_class", "ACMG", "str"), ("omim_morbid_genes", "OMIM morbid", "list")]
+        cols += [(f"{n}_af", f"{n} AF", "af") for n in freqs]
         cols += [("n_carriers", "Carriers", "int"), ("carriers", "Samples", "list"), ("carriers_hc", "Samples ≥2 callers", "list")]
         h.append(html_table(cand.head(a.max_candidates), cols))
 

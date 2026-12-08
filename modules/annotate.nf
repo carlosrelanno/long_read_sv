@@ -1,5 +1,5 @@
 // SV annotation of the consensus call sets: genomic region (GENCODE), ENCODE cCREs, AnnotSV
-// (gnomAD-SV, OMIM, ClinGen, ACMG class) and user resources (region sets, element-gene links,
+// (benign SV frequencies, OMIM, ClinGen, ACMG class), CoLoRSdb long-read SV frequencies and user resources (region sets, element-gene links,
 // gene lists) listed in params.annot_resources.
 
 process PREP_GAPS {
