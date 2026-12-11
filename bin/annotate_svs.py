@@ -415,10 +415,11 @@ def main():
         union.ms, union.me = merge(ps_, pe_)
     allsets = {**extra, **mask_sets}
     link = {n: Features(genome, *read_bed(p, 3, 4)) for n, p in links}
-    freq_sets = {}
+    freq_sets, freq_pops = {}, {}
     for n, p in kv_arg(a.sv_freq, "sv-freq"):
         t_ = pd.read_csv(p, sep="\t", dtype={"chrom": str, "svtype": str, "id": str})
         t_ = t_[t_["chrom"].isin(genome.offset)].reset_index(drop=True)
+        pcols = [c for c in t_.columns if c.startswith("af_")]
         grp = {}
         for g_, sub in t_.groupby(np.where(t_["svtype"].isin(["INS", "DUP"]), "INS", t_["svtype"])):
             sub = sub.reset_index(drop=True)
@@ -426,9 +427,11 @@ def main():
             en = np.where(g_ == "INS", st + 1, np.maximum(sub["end"].to_numpy(np.int64), st + 1))
             grp[g_] = (Features(genome, sub["chrom"].tolist(), st, en, np.arange(len(sub))),
                        sub["svlen"].to_numpy(float), sub["af"].to_numpy(float), sub["id"].to_numpy(object),
-                       genome.lin(sub["chrom"], st), genome.lin(sub["chrom"], en))
+                       genome.lin(sub["chrom"], st), genome.lin(sub["chrom"], en),
+                       {c[3:]: pd.to_numeric(sub[c], errors="coerce").to_numpy(float) for c in pcols})
         freq_sets[n] = grp
-        print(f"sv-freq {n}: {len(t_):,} SVs")
+        freq_pops[n] = [c[3:] for c in pcols]
+        print(f"sv-freq {n}: {len(t_):,} SVs" + (f"; ancestry AFs: {', '.join(freq_pops[n])}" if pcols else ""))
     score_sets = {}
     for n, p in kv_arg(a.scores, "scores"):
         ch, s0, e0, lab = read_bed(p, 3, 4)          # label = 'score@id' (or 'score')
@@ -509,9 +512,9 @@ def main():
             cols[f"{n}_labels"].append(",".join(labs[:50]) + (",..." if len(labs) > 50 else ""))
         for n, grp in freq_sets.items():
             g_ = "INS" if t in ("INS", "DUP") else t
-            best, bid, nm = None, "", 0
+            best, bid, nm, jbest = None, "", 0, None
             if g_ in grp:
-                fe, flen, faf, fid, fs, fe_ = grp[g_]
+                fe, flen, faf, fid, fs, fe_, fpop = grp[g_]
                 size = max(1, int(sv.at[i, "size"]))
                 if g_ == "INS":
                     cand = fe.query(s_ - a.freq_refdist, s_ + a.freq_refdist + 1)
@@ -524,10 +527,12 @@ def main():
                 nm = len(ok)
                 if ok:
                     j = max(ok, key=lambda k: faf[k])
-                    best, bid = float(faf[j]), str(fid[j])
+                    best, bid, jbest = float(faf[j]), str(fid[j]), j
             cols[f"{n}_af"].append(best if best is not None else np.nan)
             cols[f"{n}_n_match"].append(nm)
             cols[f"{n}_match"].append(bid)
+            for pop in freq_pops[n]:      # ancestry AFs of the same matching SV
+                cols[f"{n}_af_{pop}"].append(float(fpop[pop][jbest]) if jbest is not None else np.nan)
         for n, fe in score_sets.items():
             hits = fe.query(s_, e_)
             best, ids = None, set()
@@ -641,6 +646,9 @@ def main():
         info_def += [(f"{n.upper()}_AF", "1", "Float", f"{n}: allele frequency of the matching SV (highest if several)"),
                      (f"{n.upper()}_ID", "1", "String", f"{n}: ID of that SV")]
         vcf_cols += [(f"{n.upper()}_AF", f"{n}_af"), (f"{n.upper()}_ID", f"{n}_match")]
+        for pop in freq_pops[n]:
+            info_def += [(f"{n.upper()}_AF_{pop.upper()}", "1", "Float", f"{n}: {pop} allele frequency of that SV")]
+            vcf_cols += [(f"{n.upper()}_AF_{pop.upper()}", f"{n}_af_{pop}")]
     for n in score_sets:
         info_def += [(f"{n.upper()}_N", "1", "Integer", f"{n}: number of scored variants inside the SV"),
                      (f"{n.upper()}_MAX_LOGFC", "1", "Float", f"{n}: score (logFC) of largest absolute value, sign kept")]
@@ -758,7 +766,7 @@ def main():
                                   gene_lists=dict(gene_lists), annotsv=bool(a.annotsv)),
                    extra_regions=list(extra), masks=list(mask_sets) + (["hg38_problem"] if problem else []),
                    problem_masks=problem, links=list(link), gene_lists=list(glist), gene_list_sizes={n: len(g_) for n, g_ in glist.items()},
-                   scores=list(score_sets), sv_freq=list(freq_sets),
+                   scores=list(score_sets), sv_freq=list(freq_sets), sv_freq_pops=freq_pops,
                    params=dict(promoter_up=a.promoter_up, promoter_down=a.promoter_down, rare_af=a.rare_af,
                                max_carriers=a.max_carriers, n_shuffle=a.n_shuffle, hc_min_callers=a.hc_min_callers,
                                freq_overlap=a.freq_overlap, freq_refdist=a.freq_refdist, freq_pctsize=a.freq_pctsize))
