@@ -5,6 +5,7 @@
 #   - RepeatMasker (UCSC hg38) as BED                     ~50 MB
 #   - ENCODE blacklists (Boyle v2 + unified ENCFF356LFX)  <1 MB
 #   - CoLoRSdb v1.2.0 long-read SV allele frequencies      ~40 MB
+#   - gnomAD-SV v4.1 AFs, global and per ancestry group    download several GB, kept ~100 MB
 #   - GIAB GRCh38 false/collapsed duplications            <1 MB
 #   - hg38 regions not aligned 1:1 to T2T-CHM13 (chain)   download ~100 MB, kept <1 MB
 #   - AnnotSV human annotations + Exomiser data          ~20-30 GB (gnomAD-SV, OMIM, ClinGen, ...)
@@ -108,6 +109,15 @@ if [[ ! -s $colors ]]; then
     wget -q -O "$DIR/CoLoRSdb.GRCh38.v1.2.0.pbsv.jasmine.vcf.gz" \
         "https://zenodo.org/records/14814308/files/CoLoRSdb.GRCh38.v1.2.0.pbsv.jasmine.vcf.gz?download=1"
     python3 bin/svfreq_from_vcf.py "$DIR/CoLoRSdb.GRCh38.v1.2.0.pbsv.jasmine.vcf.gz" "$colors"
+fi
+
+# SV allele frequencies with ancestry breakdown: gnomAD-SV v4.1 (63k genomes, GATK-SV, short reads)
+gnomad=$DIR/gnomad.v4.1.sv.svfreq.tsv.gz
+if [[ ! -s $gnomad ]]; then
+    echo "Downloading gnomAD-SV v4.1 sites and extracting allele frequencies (global and per ancestry group)"
+    wget -q -O "$DIR/gnomad.v4.1.sv.sites.vcf.gz" \
+        https://storage.googleapis.com/gcp-public-data--gnomad/release/4.1/genome_sv/gnomad.v4.1.sv.sites.vcf.gz
+    python3 bin/svfreq_from_vcf.py "$DIR/gnomad.v4.1.sv.sites.vcf.gz" "$gnomad" && rm "$DIR/gnomad.v4.1.sv.sites.vcf.gz"
 fi
 
 if [[ ! -d $DIR/AnnotSV_annotations/Annotations_Human ]]; then

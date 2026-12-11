@@ -253,7 +253,7 @@ def main():
     summ = json.loads((tdir / "annot_summary.json").read_text())
     sv = pd.read_csv(a.annotation, sep="\t", dtype=str, keep_default_na=False)
     num = ["pos", "end", "size", "supp", "n_carriers", "n_carriers_hc", "cohort_af", "nearest_gene_dist",
-           "benign_sv_afmax", "annotsv_score"] + [c for c in sv.columns if c.endswith(("_n", "_frac", "_max_logfc", "_af", "_n_match"))]
+           "benign_sv_afmax", "annotsv_score"] + [c for c in sv.columns if c.endswith(("_n", "_frac", "_max_logfc", "_af", "_n_match")) or "_af_" in c]
     for c in num:
         if c in sv:
             sv[c] = pd.to_numeric(sv[c], errors="coerce")
@@ -432,6 +432,22 @@ def main():
         h.append(f"<p class='note'>Rare: ≤ {p['max_carriers']} carriers in the cohort, and benign-SV AF and population AF "
                  f"&lt; {p['rare_af']} (or absent).</p>")
     h.append(plot_rarity(sv, freqs) or "<p class='note'>AnnotSV was not run: no allele frequency or ACMG annotation.</p>")
+    for n, pops in summ.get("sv_freq_pops", {}).items():
+        pcs = [f"{n}_af_{x}" for x in pops if f"{n}_af_{x}" in sv]
+        if not pcs:
+            continue
+        hc = sv[sv["hc"] & sv[f"{n}_af"].notna()]
+        thr = p["rare_af"]
+        pmax = hc[pcs].max(axis=1)
+        rows = [{"pop": x, "n": int((hc[c] >= thr).sum()), "pct": 100 * (hc[c] >= thr).mean() if len(hc) else np.nan,
+                 "med": hc[c].median()} for x, c in zip(pops, pcs)]
+        h.append(f"<h3>{html.escape(n)}: allele frequency by ancestry</h3>")
+        h.append(f"<p class='note'>{len(hc):,} HC SVs match an SV in {html.escape(n)}; the columns <code>{html.escape(n)}_af_&lt;pop&gt;</code> "
+                 f"give the frequency of that same SV in each genetic ancestry group. "
+                 f"<b>{int(((hc[f'{n}_af'] < thr) & (pmax >= thr)).sum()):,}</b> of them have AF &lt; {thr} overall but ≥ {thr} "
+                 f"in at least one group: rare overall, common in some ancestries.</p>")
+        h.append(html_table(pd.DataFrame(rows), [("pop", "Group", "str"), ("n", f"HC SVs with AF ≥ {thr}", "int"),
+                                                 ("pct", "% of matched", "pct"), ("med", "Median AF", "af")]))
     if "acmg_class" in sv:
         ac = sv[sv["hc"] & sv["acmg_class"].isin(["4", "5"])].copy()
         h.append(f"<h3>HC SVs with AnnotSV ACMG class 4–5 ({len(ac):,})</h3>")

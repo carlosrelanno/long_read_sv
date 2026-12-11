@@ -220,6 +220,12 @@ workflow {
         // built-in population SV allele frequencies from long reads (CoLoRSdb)
         def colors = optPath(params.colors_svfreq)
         if (colors) res = res + [['CoLoRSdb', 'sv_freq', file(colors, checkIfExists: true)]]
+        // built-in population SV allele frequencies with ancestry breakdown (gnomAD-SV v4.1, short reads)
+        def gnomad = optPath(params.gnomad_svfreq)
+        if (gnomad) {
+            if (!file(gnomad).exists()) error "gnomad_svfreq: ${gnomad} not found; run setup_annotation.sh or set --gnomad_svfreq none"
+            res = res + [['gnomADSV', 'sv_freq', file(gnomad)]]
+        }
         if (res*.get(2)*.name.unique().size() != res.size()) error "annotation: two resource files with the same file name; rename one"
         flag.mask = '--masks'
         def res_args = res.groupBy { it[1] }.collect { k, rs -> flag[k] + ' ' + rs.collect { "${it[0]}=${it[2].name}" }.join(' ') }.join(' ')
