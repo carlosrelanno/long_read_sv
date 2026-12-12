@@ -7,7 +7,8 @@
 #   - CoLoRSdb v1.2.0 long-read SV allele frequencies      ~40 MB
 #   - gnomAD-SV v4.1 AFs, global and per ancestry group    download several GB, kept ~100 MB
 #   - GIAB GRCh38 false/collapsed duplications            <1 MB
-#   - hg38 regions not aligned 1:1 to T2T-CHM13 (chain)   download ~100 MB, kept <1 MB
+#   - hg38 regions not aligned 1:1 to T2T-CHM13, and
+#     hg38-vs-CHM13 indels >= 50 bp (T2T chain)           download ~100 MB, kept a few MB
 #   - AnnotSV human annotations + Exomiser data          ~20-30 GB (gnomAD-SV, OMIM, ClinGen, ...)
 # The AnnotSV step uses the AnnotSV container: run check_containers.sh first, and run this
 # script in an interactive job (sh_dev) or with sbatch, not on a login node.
@@ -89,17 +90,27 @@ if [[ ! -s $giab ]]; then
     rm -rf "$tmp"
 fi
 
-# hg38 regions without a 1:1 alignment to T2T-CHM13v2.0 (from the official T2T liftover chain)
+# From the official T2T liftover chain GRCh38 -> CHM13v2.0:
+#   hg38 regions without a 1:1 alignment to CHM13 (mask), and hg38-vs-CHM13 indels >= 50 bp
 uniq=$DIR/hg38_unique_to_chm13v2.bed.gz
-if [[ ! -s $uniq ]]; then
-    echo "Downloading the GRCh38 -> CHM13v2.0 chain and extracting hg38 regions not aligned to CHM13"
+rdiff=$DIR/hg38_chm13v2_refdiffs.tsv.gz
+if [[ ! -s $uniq || ! -s $rdiff ]]; then
+    echo "Downloading the GRCh38 -> CHM13v2.0 chain"
     wget -q -O "$DIR/grch38-chm13v2.chain" \
         https://s3-us-west-2.amazonaws.com/human-pangenomics/T2T/CHM13/assemblies/chain/v1_nflo/grch38-chm13v2.chain
-    fai=$(grep -oE 'ref *= *"[^"]+"' nextflow.config | head -1 | sed 's/.*"\(.*\)"/\1/').fai
-    python3 bin/chain_uncovered.py "$DIR/grch38-chm13v2.chain" "$DIR/hg38_unique.tmp.bed" 1000 \
-        no_1to1_alignment_to_CHM13 $( [[ -s $fai ]] && echo "$fai" )
-    grep -vE '_(random|alt)|chrUn|chrEBV|chrM' "$DIR/hg38_unique.tmp.bed" | gzip > "$uniq"
-    rm "$DIR/hg38_unique.tmp.bed" "$DIR/grch38-chm13v2.chain"
+    if [[ ! -s $uniq ]]; then
+        echo "Extracting hg38 regions not aligned to CHM13"
+        fai=$(grep -oE 'ref *= *"[^"]+"' nextflow.config | head -1 | sed 's/.*"\(.*\)"/\1/').fai
+        python3 bin/chain_uncovered.py "$DIR/grch38-chm13v2.chain" "$DIR/hg38_unique.tmp.bed" 1000 \
+            no_1to1_alignment_to_CHM13 $( [[ -s $fai ]] && echo "$fai" )
+        grep -vE '_(random|alt)|chrUn|chrEBV|chrM' "$DIR/hg38_unique.tmp.bed" | gzip > "$uniq"
+        rm "$DIR/hg38_unique.tmp.bed"
+    fi
+    if [[ ! -s $rdiff ]]; then
+        echo "Extracting hg38-vs-CHM13 insertions and deletions >= 50 bp"
+        python3 bin/chain_ref_diffs.py "$DIR/grch38-chm13v2.chain" "$rdiff"
+    fi
+    rm "$DIR/grch38-chm13v2.chain"
 fi
 
 # Long-read SV allele frequencies: CoLoRSdb v1.2.0 (PacBio HiFi, pbsv + jasmine; Zenodo 14814308)

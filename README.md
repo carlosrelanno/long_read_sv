@@ -110,6 +110,7 @@ Runs on `consensus_joint_sv` after the consensus (turn it off with `--annotate f
    - RepeatMasker (UCSC hg38, as BED);
    - CoLoRSdb v1.2.0 long-read SV allele frequencies;
    - gnomAD-SV v4.1 allele frequencies, global and per genetic ancestry group;
+   - hg38-vs-T2T-CHM13 insertions and deletions ≥ 50 bp from the official T2T liftover chain;
    - hg38-problematic regions: ENCODE blacklists, GIAB false/collapsed duplications, and hg38 regions not aligned to T2T-CHM13 (from the GRCh38→CHM13v2.0 chain);
    - the AnnotSV human annotations (~20–30 GB).
 
@@ -126,6 +127,7 @@ of `annotation/*.annotated.vcf.gz`):
 | AnnotSV | ACMG class, ranking score, OMIM morbid genes, ClinGen HI/TS, and `benign_sv_afmax` / `benign_sv_source`: highest AF among benign SVs of the same type that fully overlap the SV, from gnomAD-SV r4 (short reads), CMRI, PacBio-CoLoRS and HPRC (long reads), DGV, 1000 Genomes… These catalogues keep only common SVs, so a missing value means "no common benign SV", not frequency 0 |
 | Long-read population frequency | `CoLoRSdb_af`: allele frequency of the matching SV in CoLoRSdb v1.2.0 (PacBio HiFi, pbsv + jasmine; all frequencies). Match: same type (INS/DUP interchangeable); DEL/DUP/INV ≥50% reciprocal overlap; INS within 500 bp and ≥50% size similarity. Other catalogues can be added as `sv_freq` resources (converted with `bin/svfreq_from_vcf.py`) |
 | Ancestry-specific frequency | `gnomADSV_af` and `gnomADSV_af_<pop>` (afr, amr, asj, eas, fin, mid, nfe, sas, ...): frequency of the matching SV in gnomAD-SV v4.1 (63k genomes, GATK-SV on short reads), overall and in each genetic ancestry group. Same matching rules as CoLoRSdb. Short reads miss many insertions and SVs in repeats, so a missing value is common for small INSs. Any `sv_freq` resource built with `bin/svfreq_from_vcf.py` gets `<name>_af_<pop>` columns when its VCF has `AF_<pop>` or `<pop>_AF` INFO fields. `--gnomad_svfreq none` skips it |
+| CHM13 reference allele | `CHM13_ref` (VCF flag `CHM13_REF`) and `CHM13_ref_match`: the SV matches an insertion or deletion of ≥ 50 bp between hg38 and T2T-CHM13v2.0 (`bin/chain_ref_diffs.py` on `grch38-chm13v2.chain`: gaps inside each chain and between consecutive chains). A DEL in the sample matches sequence present only in hg38; an INS/DUP matches sequence present only in CHM13. Same matching rules as CoLoRSdb. These samples carry the CHM13 allele: hg38 has the minor allele or an error there. Complements `hg38_unique` (a mask of hg38 regions ≥ 1 kb without a 1:1 alignment). `--chm13_ref_diffs none` skips it |
 | Own resources | from `--annot_resources` (see below) |
 
 Optional: `--annot_flags true` adds the `RARE` flag (≤ `max_carriers` carriers, and benign-SV AF and CoLoRSdb AF < `rare_af`), the `CANDIDATE` flag (HC, rare and functional), and a candidate table. These are off by default.

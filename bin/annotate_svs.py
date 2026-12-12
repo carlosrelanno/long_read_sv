@@ -340,6 +340,9 @@ def main():
                     help="name=bed (column 4 = score, optional column 5 = variant id); e.g. ChromBPNet logFC")
     ap.add_argument("--sv-freq", nargs="*", default=[],
                     help="name=tsv (svfreq_from_vcf.py output): population SV allele frequencies, e.g. CoLoRSdb")
+    ap.add_argument("--ref-diffs", nargs="*", default=[],
+                    help="name=tsv (chain_ref_diffs.py output): differences between hg38 and another assembly; "
+                         "an SV matching one carries that assembly's reference allele")
     ap.add_argument("--freq-overlap", type=float, default=0.5, help="DEL/DUP/INV: min reciprocal overlap")
     ap.add_argument("--freq-refdist", type=int, default=500, help="INS: max distance (bp)")
     ap.add_argument("--freq-pctsize", type=float, default=0.5, help="INS: min size ratio")
@@ -432,6 +435,20 @@ def main():
         freq_sets[n] = grp
         freq_pops[n] = [c[3:] for c in pcols]
         print(f"sv-freq {n}: {len(t_):,} SVs" + (f"; ancestry AFs: {', '.join(freq_pops[n])}" if pcols else ""))
+    ref_sets = {}
+    for n, p in kv_arg(a.ref_diffs, "ref-diffs"):
+        t_ = pd.read_csv(p, sep="\t", dtype={"chrom": str, "svtype": str, "id": str})
+        t_ = t_[t_["chrom"].isin(genome.offset)].reset_index(drop=True)
+        grp = {}
+        for g_, sub in t_.groupby(np.where(t_["svtype"].isin(["INS", "DUP"]), "INS", t_["svtype"])):
+            sub = sub.reset_index(drop=True)
+            st = sub["start"].to_numpy(np.int64)
+            en = np.where(g_ == "INS", st + 1, np.maximum(sub["end"].to_numpy(np.int64), st + 1))
+            grp[g_] = (Features(genome, sub["chrom"].tolist(), st, en, np.arange(len(sub))),
+                       sub["svlen"].to_numpy(float), sub["id"].to_numpy(object),
+                       genome.lin(sub["chrom"], st), genome.lin(sub["chrom"], en))
+        ref_sets[n] = grp
+        print(f"ref-diffs {n}: {len(t_):,} differences ({(t_['svtype'] == 'DEL').sum():,} DEL, {(t_['svtype'] == 'INS').sum():,} INS)")
     score_sets = {}
     for n, p in kv_arg(a.scores, "scores"):
         ch, s0, e0, lab = read_bed(p, 3, 4)          # label = 'score@id' (or 'score')
@@ -533,6 +550,22 @@ def main():
             cols[f"{n}_match"].append(bid)
             for pop in freq_pops[n]:      # ancestry AFs of the same matching SV
                 cols[f"{n}_af_{pop}"].append(float(fpop[pop][jbest]) if jbest is not None else np.nan)
+        for n, grp in ref_sets.items():
+            g_ = "INS" if t in ("INS", "DUP") else t
+            ok = []
+            if g_ in grp:
+                fe, flen, fid, fs, fe_ = grp[g_]
+                size = max(1, int(sv.at[i, "size"]))
+                if g_ == "INS":
+                    cand = fe.query(s_ - a.freq_refdist, s_ + a.freq_refdist + 1)
+                    ok = [j for j in cand if abs(fs[j] - s_) <= a.freq_refdist
+                          and min(size, flen[j]) / max(size, flen[j], 1) >= a.freq_pctsize]
+                else:
+                    cand = fe.query(s_, e_)
+                    ok = [j for j in cand
+                          if (min(e_, fe_[j]) - max(s_, fs[j])) / max(e_ - s_, fe_[j] - fs[j], 1) >= a.freq_overlap]
+            cols[f"{n}_ref"].append(bool(ok))
+            cols[f"{n}_ref_match"].append(",".join(sorted(set(str(fid[j]) for j in ok))[:5]))
         for n, fe in score_sets.items():
             hits = fe.query(s_, e_)
             best, ids = None, set()
@@ -649,6 +682,10 @@ def main():
         for pop in freq_pops[n]:
             info_def += [(f"{n.upper()}_AF_{pop.upper()}", "1", "Float", f"{n}: {pop} allele frequency of that SV")]
             vcf_cols += [(f"{n.upper()}_AF_{pop.upper()}", f"{n}_af_{pop}")]
+    for n in ref_sets:
+        info_def += [(f"{n.upper()}_REF", "0", "Flag", f"SV matches a reference difference between hg38 and {n}: the sample carries the {n} reference allele"),
+                     (f"{n.upper()}_REF_ID", ".", "String", f"Matching hg38-{n} reference differences")]
+        vcf_cols += [(f"{n.upper()}_REF_ID", f"{n}_ref_match")]
     for n in score_sets:
         info_def += [(f"{n.upper()}_N", "1", "Integer", f"{n}: number of scored variants inside the SV"),
                      (f"{n.upper()}_MAX_LOGFC", "1", "Float", f"{n}: score (logFC) of largest absolute value, sign kept")]
@@ -680,6 +717,7 @@ def main():
             for i in np.where(mask)[0]:
                 f = sv.at[i, "_line"].rstrip("\n").split("\t")
                 add = [f"{k}={x}" for k, c in vcf_cols if (x := fmt(sv.at[i, c])) is not None]
+                add += [f"{n.upper()}_REF" for n in ref_sets if sv.at[i, f"{n}_ref"]]
                 if sv.at[i, "rare"]:
                     add.append("RARE")
                 if sv.at[i, "candidate"]:
@@ -766,7 +804,7 @@ def main():
                                   gene_lists=dict(gene_lists), annotsv=bool(a.annotsv)),
                    extra_regions=list(extra), masks=list(mask_sets) + (["hg38_problem"] if problem else []),
                    problem_masks=problem, links=list(link), gene_lists=list(glist), gene_list_sizes={n: len(g_) for n, g_ in glist.items()},
-                   scores=list(score_sets), sv_freq=list(freq_sets), sv_freq_pops=freq_pops,
+                   scores=list(score_sets), sv_freq=list(freq_sets), sv_freq_pops=freq_pops, ref_diffs=list(ref_sets),
                    params=dict(promoter_up=a.promoter_up, promoter_down=a.promoter_down, rare_af=a.rare_af,
                                max_carriers=a.max_carriers, n_shuffle=a.n_shuffle, hc_min_callers=a.hc_min_callers,
                                freq_overlap=a.freq_overlap, freq_refdist=a.freq_refdist, freq_pctsize=a.freq_pctsize))
