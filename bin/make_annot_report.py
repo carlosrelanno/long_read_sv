@@ -277,12 +277,15 @@ def main():
          f"<title>SV annotation report</title><style>{CSS}{EXTRA_CSS}</style></head><body><main>",
          f"<h1>SV annotation report — {html.escape(summ['cohort'])}</h1>",
          f"<p class='sub'>{len(samples)} samples · generated {datetime.now():%Y-%m-%d %H:%M}</p>",
-         "<nav><a href='#regions'>Genomic regions</a>" + ("<a href='#masks'>Repeats</a>" if masks else "") + "<a href='#enrichment'>Enrichment</a><a href='#samples'>Per sample</a>"
+         "<nav><a href='#regions'>Genomic regions</a>" + ("<a href='#masks'>Repeats</a>" if masks else "") + "".join(f"<a href='#refdiff_{html.escape(r)}'>{html.escape(r)} allele</a>" for r in summ.get("ref_diffs", [])) + "<a href='#enrichment'>Enrichment</a><a href='#samples'>Per sample</a>"
          "<a href='#rarity'>Rarity</a><a href='#genes'>Genes</a>" + ("<a href='#genelists'>Gene lists</a>" if glists else "") + "" + ("<a href='#candidates'>Candidates</a>" if flags else "") +
          "<a href='#methods'>Methods</a></nav>"]
     cards = [("Consensus SVs", summ["n_svs"]), ("HC SVs", summ["n_hc"])]
     if "hg38_problem_n" in sv:
         cards.append(("HC SVs in hg38-problematic regions", int((sv["hc"] & (sv["hg38_problem_n"] > 0)).sum())))
+    for r in summ.get("ref_diffs", []):
+        if f"{r}_ref" in sv:
+            cards.append((f"HC SVs carrying the {r} allele", int((sv["hc"] & sv[f"{r}_ref"].astype(str).isin(["True", "true", "1"])).sum())))
     if flags:
         cards += [("Rare HC SVs", summ["n_rare_hc"]), ("Candidate SVs", summ["n_candidates"])]
     h.append("<div class='cards'>" + "".join(f"<div class='card'><div class='v'>{v:,}</div><div class='l'>{l}</div></div>" for l, v in cards) + "</div>")
@@ -394,6 +397,33 @@ def main():
         h.append(html_table(mt, [("mask", "Region set", "str"), ("set", "Set", "str")] + [(t, t, "str") for t in types], cls=""))
         for n in masks:
             h.append(plot_labels(sv, n))
+
+    # --- reference differences (e.g. hg38 vs T2T-CHM13)
+    for r in summ.get("ref_diffs", []):
+        if f"{r}_ref" not in sv:
+            continue
+        sv[f"{r}_ref"] = sv[f"{r}_ref"].astype(str).isin(["True", "true", "1"])
+        h.append(f"<h2 id='refdiff_{html.escape(r)}'>SVs carrying the {html.escape(r)} reference allele</h2>")
+        h.append(f"<p class='note'>Insertions and deletions of ≥ 50 bp between hg38 and {html.escape(r)} were taken from the "
+                 f"official T2T liftover chain (gaps inside each chain and between consecutive chains). An SV matches one when it "
+                 f"has the same type (INS/DUP interchangeable; a DEL in the sample = sequence present only in hg38) and position "
+                 f"and size (DEL ≥ {int(100 * p.get('freq_overlap', 0.5))} % reciprocal overlap; INS within "
+                 f"{p.get('freq_refdist', 500)} bp and ≥ {int(100 * p.get('freq_pctsize', 0.5))} % size similarity). "
+                 f"Such a sample carries the {html.escape(r)} allele: hg38 has the minor allele or an error there, so the call "
+                 f"is rarely a candidate. Column <code>{html.escape(r)}_ref</code>, flag <code>{html.escape(r.upper())}_REF</code> in the VCFs.</p>")
+        rows = []
+        for t in [x for x in TYPE_ORDER if (sv["svtype"] == x).any()] + ["All"]:
+            for name, d in (("All", sv), ("HC", sv[sv["hc"]])):
+                d = d if t == "All" else d[d["svtype"] == t]
+                m = d[f"{r}_ref"]
+                rows.append({"type": t, "set": name, "n": len(d), "n_ref": int(m.sum()),
+                             "pct": 100 * m.mean() if len(d) else np.nan,
+                             "car_ref": d.loc[m, "n_carriers"].median() if m.any() else np.nan,
+                             "car_other": d.loc[~m, "n_carriers"].median() if (~m).any() else np.nan})
+        h.append(html_table(pd.DataFrame(rows), [("type", "Type", "str"), ("set", "Set", "str"), ("n", "SVs", "int"),
+                                                 ("n_ref", f"Match {r} allele", "int"), ("pct", "%", "pct"),
+                                                 ("car_ref", "Median carriers (match)", "f1"),
+                                                 ("car_other", "Median carriers (no match)", "f1")], cls=""))
 
     # --- enrichment
     h.append("<h2 id='enrichment'>Enrichment</h2>")
@@ -596,6 +626,7 @@ def main():
                 cols += [(f"{x}_af", f"{x} AF", "af") for x in freqs]
                 if "hg38_problem_labels" in dd:
                     cols.append(("hg38_problem_labels", "hg38-problematic", "list"))
+                cols += [(f"{r}_ref_match", f"{r} ref allele", "list") for r in summ.get("ref_diffs", []) if f"{r}_ref_match" in dd]
                 cols += [("n_carriers", "Carriers", "int"), ("carriers", "Samples", "list")]
                 h.append(f"<p class='note'>Gene-body hits first, then linked-enhancer only; fewest carriers first.</p>")
                 h.append(html_table(dd, cols))

@@ -75,7 +75,8 @@ def readSamples(String path) {
 // Annotation resources sheet (params.annot_resources): name, kind, path
 //   kind: region (BED; column 4 = label), link (BED; column 4 = target gene[, column 5 = cell type]),
 //         score (BED; column 4 = score, e.g. ChromBPNet logFC[, column 5 = variant id]), gene_list (one gene per line),
-//         sv_freq (population SV allele frequencies from bin/svfreq_from_vcf.py)
+//         sv_freq (population SV allele frequencies from bin/svfreq_from_vcf.py),
+//         ref_diff (differences between hg38 and another assembly from bin/chain_ref_diffs.py)
 // Optional path parameters: empty, 'none' or a bare --flag (true/false) mean "not given"
 def optPath(v) { (v instanceof Boolean || !v || v.toString() in ['none', 'null']) ? '' : v.toString() }
 
@@ -87,7 +88,7 @@ def readAnnotResources(String path) {
     def res = lines.drop(1).collect { l ->
         def (n, k, p) = l.split('\t')*.trim()
         if (!(n ==~ /[A-Za-z0-9_]+/)) error "annot_resources: name '${n}' must be letters, digits or _"
-        if (!(k in ['region', 'link', 'score', 'gene_list', 'sv_freq'])) error "annot_resources: kind must be region, link, score, gene_list or sv_freq (${n}: '${k}')"
+        if (!(k in ['region', 'link', 'score', 'gene_list', 'sv_freq', 'ref_diff'])) error "annot_resources: kind must be region, link, score, gene_list, sv_freq or ref_diff (${n}: '${k}')"
         [n, k, file(p, checkIfExists: true)]
     }
     if (res*.get(0).unique().size() != res.size()) error "annot_resources: duplicated names"
@@ -210,7 +211,7 @@ workflow {
         def res = readAnnotResources(optPath(params.annot_resources))
         def ccre_path = optPath(params.encode_ccre)
         def annotsv_path = optPath(params.annotsv_dir)
-        def flag = [region: '--regions', link: '--links', score: '--scores', gene_list: '--gene-lists', sv_freq: '--sv-freq']
+        def flag = [region: '--regions', link: '--links', score: '--scores', gene_list: '--gene-lists', sv_freq: '--sv-freq', ref_diff: '--ref-diffs']
         // built-in masks: repeats and problematic regions (not counted as functional)
         def masks = [['RepeatMasker', optPath(params.rmsk_bed)], ['Blacklist', optPath(params.blacklist_bed)],
                      ['GIAB_FalseDup', optPath(params.giab_dup_bed)], ['hg38_unique', optPath(params.hg38_unique_bed)],
@@ -225,6 +226,12 @@ workflow {
         if (gnomad) {
             if (!file(gnomad).exists()) error "gnomad_svfreq: ${gnomad} not found; run setup_annotation.sh or set --gnomad_svfreq none"
             res = res + [['gnomADSV', 'sv_freq', file(gnomad)]]
+        }
+        // built-in hg38 vs T2T-CHM13 reference differences (from the T2T liftover chain)
+        def chm13 = optPath(params.chm13_ref_diffs)
+        if (chm13) {
+            if (!file(chm13).exists()) error "chm13_ref_diffs: ${chm13} not found; run setup_annotation.sh or set --chm13_ref_diffs none"
+            res = res + [['CHM13', 'ref_diff', file(chm13)]]
         }
         if (res*.get(2)*.name.unique().size() != res.size()) error "annotation: two resource files with the same file name; rename one"
         flag.mask = '--masks'
