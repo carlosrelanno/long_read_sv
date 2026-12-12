@@ -163,3 +163,12 @@ To annotate an existing run without recalling, rerun the same command with `-res
 
 Each step is a module in `modules/`. The SV annotation module will connect to the output of
 `FINALIZE_VCF` (the two consensus VCFs), which is marked in `main.nf`.
+
+## Exploration notebook
+
+`notebooks/explore_annotation.ipynb` reads `<outdir>/annotation/<cohort>.sv_annotation.tsv.gz`, keeps the HC SVs,
+removes those in hg38-problematic / blacklisted regions (optionally those carrying the CHM13 allele), and plots SV
+sizes, genomic regions and cCREs, GWAS Catalog loci, OMIM, GenCC, HPO, CHD gene lists and ClinGen dosage-sensitive
+regions. Set `PIPELINE`, `RESULTS` and `COHORT` in the first cell. It downloads GWAS Catalog, GenCC, HPO and ClinGen
+files once into `resources/annotation/notebook_cache` (commands to pre-fill the cache are in the notebook) and saves
+the figures to `<outdir>/annotation/notebook_figures`.
