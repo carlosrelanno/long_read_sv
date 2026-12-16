@@ -343,6 +343,11 @@ def main():
     ap.add_argument("--ref-diffs", nargs="*", default=[],
                     help="name=tsv (chain_ref_diffs.py output): differences between hg38 and another assembly; "
                          "an SV matching one carries that assembly's reference allele")
+    ap.add_argument("--pseudo", nargs="*", default=[],
+                    help="name=sv_category.tsv from sv_pseudoreads.py (long_read_GRCh38_vs_CHM13): per-SV category of "
+                         "the pseudo-read alignment to the other assembly; needs --pseudo-meta with the same name")
+    ap.add_argument("--pseudo-meta", nargs="*", default=[],
+                    help="name=meta.tsv from sv_pseudoreads.py: maps its sv_id to the VCF ID")
     ap.add_argument("--freq-overlap", type=float, default=0.5, help="DEL/DUP/INV: min reciprocal overlap")
     ap.add_argument("--freq-refdist", type=int, default=500, help="INS: max distance (bp)")
     ap.add_argument("--freq-pctsize", type=float, default=0.5, help="INS: min size ratio")
@@ -449,6 +454,16 @@ def main():
                        genome.lin(sub["chrom"], st), genome.lin(sub["chrom"], en))
         ref_sets[n] = grp
         print(f"ref-diffs {n}: {len(t_):,} differences ({(t_['svtype'] == 'DEL').sum():,} DEL, {(t_['svtype'] == 'INS').sum():,} INS)")
+    pseudo_sets = {}
+    metas = dict(kv_arg(a.pseudo_meta, "pseudo-meta"))
+    for n, p in kv_arg(a.pseudo, "pseudo"):
+        if n not in metas:
+            raise SystemExit(f"--pseudo {n}: missing --pseudo-meta {n}=<label>.meta.tsv")
+        cat = pd.read_csv(p, sep="\t", dtype=str)
+        mt = pd.read_csv(metas[n], sep="\t", usecols=["sv_id", "vcf_id"], dtype=str).drop_duplicates("sv_id")
+        cat = cat.merge(mt, on="sv_id", how="left").dropna(subset=["vcf_id"]).drop_duplicates("vcf_id")
+        pseudo_sets[n] = cat.set_index("vcf_id")[["category", "alt_in_chm13", "ref_in_chm13"]]
+        print(f"pseudo {n}: {len(cat):,} SVs with a category ({cat.category.value_counts().to_dict()})")
     score_sets = {}
     for n, p in kv_arg(a.scores, "scores"):
         ch, s0, e0, lab = read_bed(p, 3, 4)          # label = 'score@id' (or 'score')
@@ -604,6 +619,12 @@ def main():
         sv["hg38_problem_labels"] = [",".join(n for n, h in zip(problem, row) if h) for row in hit]
         sv["hg38_problem_frac"] = np.round(covered_fraction(union.ms, union.me, qs, qe), 3)
     sv["nearest_gene_dist"] = sv["nearest_gene_dist"].astype("Int64")
+    # pseudo-read categories (by VCF ID); empty = not evaluated (not in that VCF, > 100 kb, ...)
+    for n, t_ in pseudo_sets.items():
+        sv[f"{n}_category"] = sv["id"].map(t_["category"]).fillna("")
+        for c in ("alt_in_chm13", "ref_in_chm13"):
+            sv[f"{n}_{c}"] = pd.to_numeric(sv["id"].map(t_[c]), errors="coerce").astype("Int64")
+        print(f"pseudo {n}: {int((sv[f'{n}_category'] != '').sum()):,} of {len(sv):,} SVs annotated")
 
     # --- AnnotSV ------------------------------------------------------------------------
     if a.annotsv:
@@ -686,6 +707,10 @@ def main():
         info_def += [(f"{n.upper()}_REF", "0", "Flag", f"SV matches a reference difference between hg38 and {n}: the sample carries the {n} reference allele"),
                      (f"{n.upper()}_REF_ID", ".", "String", f"Matching hg38-{n} reference differences")]
         vcf_cols += [(f"{n.upper()}_REF_ID", f"{n}_ref_match")]
+    for n in pseudo_sets:
+        info_def += [(f"{n.upper()}", "1", "String", f"{n}: pseudo-read alignment category (chm13_has_alt, novel_vs_both, "
+                      "chm13_diff_allele, both_supported, maps_elsewhere, unresolved)")]
+        vcf_cols += [(f"{n.upper()}", f"{n}_category")]
     for n in score_sets:
         info_def += [(f"{n.upper()}_N", "1", "Integer", f"{n}: number of scored variants inside the SV"),
                      (f"{n.upper()}_MAX_LOGFC", "1", "Float", f"{n}: score (logFC) of largest absolute value, sign kept")]
@@ -804,7 +829,7 @@ def main():
                                   gene_lists=dict(gene_lists), annotsv=bool(a.annotsv)),
                    extra_regions=list(extra), masks=list(mask_sets) + (["hg38_problem"] if problem else []),
                    problem_masks=problem, links=list(link), gene_lists=list(glist), gene_list_sizes={n: len(g_) for n, g_ in glist.items()},
-                   scores=list(score_sets), sv_freq=list(freq_sets), sv_freq_pops=freq_pops, ref_diffs=list(ref_sets),
+                   scores=list(score_sets), sv_freq=list(freq_sets), sv_freq_pops=freq_pops, ref_diffs=list(ref_sets), pseudo=list(pseudo_sets),
                    params=dict(promoter_up=a.promoter_up, promoter_down=a.promoter_down, rare_af=a.rare_af,
                                max_carriers=a.max_carriers, n_shuffle=a.n_shuffle, hc_min_callers=a.hc_min_callers,
                                freq_overlap=a.freq_overlap, freq_refdist=a.freq_refdist, freq_pctsize=a.freq_pctsize))

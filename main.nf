@@ -211,7 +211,8 @@ workflow {
         def res = readAnnotResources(optPath(params.annot_resources))
         def ccre_path = optPath(params.encode_ccre)
         def annotsv_path = optPath(params.annotsv_dir)
-        def flag = [region: '--regions', link: '--links', score: '--scores', gene_list: '--gene-lists', sv_freq: '--sv-freq', ref_diff: '--ref-diffs']
+        def flag = [region: '--regions', link: '--links', score: '--scores', gene_list: '--gene-lists', sv_freq: '--sv-freq', ref_diff: '--ref-diffs',
+                    pseudo: '--pseudo', pseudo_meta: '--pseudo-meta']
         // built-in masks: repeats and problematic regions (not counted as functional)
         def masks = [['RepeatMasker', optPath(params.rmsk_bed)], ['Blacklist', optPath(params.blacklist_bed)],
                      ['GIAB_FalseDup', optPath(params.giab_dup_bed)], ['hg38_unique', optPath(params.hg38_unique_bed)],
@@ -232,6 +233,14 @@ workflow {
         if (chm13) {
             if (!file(chm13).exists()) error "chm13_ref_diffs: ${chm13} not found; run setup_annotation.sh or set --chm13_ref_diffs none"
             res = res + [['CHM13', 'ref_diff', file(chm13)]]
+        }
+        // optional: pseudo-read categories vs T2T-CHM13 (sv_pseudoreads.py, long_read_GRCh38_vs_CHM13), joined by VCF ID
+        def pseudo = optPath(params.chm13_pseudo)
+        if (pseudo) {
+            def meta = pseudo.replaceAll(/\.sv_category\.tsv$/, '.meta.tsv')
+            if (!file(pseudo).exists()) error "chm13_pseudo: ${pseudo} not found"
+            if (meta == pseudo || !file(meta).exists()) error "chm13_pseudo: expected ${meta} next to the <label>.sv_category.tsv file"
+            res = res + [['CHM13_pseudo', 'pseudo', file(pseudo)], ['CHM13_pseudo', 'pseudo_meta', file(meta)]]
         }
         if (res*.get(2)*.name.unique().size() != res.size()) error "annotation: two resource files with the same file name; rename one"
         flag.mask = '--masks'
