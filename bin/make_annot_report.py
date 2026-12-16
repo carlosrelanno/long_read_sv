@@ -277,12 +277,15 @@ def main():
          f"<title>SV annotation report</title><style>{CSS}{EXTRA_CSS}</style></head><body><main>",
          f"<h1>SV annotation report — {html.escape(summ['cohort'])}</h1>",
          f"<p class='sub'>{len(samples)} samples · generated {datetime.now():%Y-%m-%d %H:%M}</p>",
-         "<nav><a href='#regions'>Genomic regions</a>" + ("<a href='#masks'>Repeats</a>" if masks else "") + "".join(f"<a href='#refdiff_{html.escape(r)}'>{html.escape(r)} allele</a>" for r in summ.get("ref_diffs", [])) + "<a href='#enrichment'>Enrichment</a><a href='#samples'>Per sample</a>"
+         "<nav><a href='#regions'>Genomic regions</a>" + ("<a href='#masks'>Repeats</a>" if masks else "") + "".join(f"<a href='#refdiff_{html.escape(r)}'>{html.escape(r)} allele</a>" for r in summ.get("ref_diffs", [])) + "".join(f"<a href='#pseudo_{html.escape(n)}'>Pseudo-reads</a>" for n in summ.get("pseudo", [])) + "<a href='#enrichment'>Enrichment</a><a href='#samples'>Per sample</a>"
          "<a href='#rarity'>Rarity</a><a href='#genes'>Genes</a>" + ("<a href='#genelists'>Gene lists</a>" if glists else "") + "" + ("<a href='#candidates'>Candidates</a>" if flags else "") +
          "<a href='#methods'>Methods</a></nav>"]
     cards = [("Consensus SVs", summ["n_svs"]), ("HC SVs", summ["n_hc"])]
     if "hg38_problem_n" in sv:
         cards.append(("HC SVs in hg38-problematic regions", int((sv["hc"] & (sv["hg38_problem_n"] > 0)).sum())))
+    for n in summ.get("pseudo", []):
+        if f"{n}_category" in sv:
+            cards.append(("HC SVs with the CHM13 allele (pseudo-reads)", int((sv["hc"] & (sv[f"{n}_category"] == "chm13_has_alt")).sum())))
     for r in summ.get("ref_diffs", []):
         if f"{r}_ref" in sv:
             cards.append((f"HC SVs carrying the {r} allele", int((sv["hc"] & sv[f"{r}_ref"].astype(str).isin(["True", "true", "1"])).sum())))
@@ -424,6 +427,47 @@ def main():
                                                  ("n_ref", f"Match {r} allele", "int"), ("pct", "%", "pct"),
                                                  ("car_ref", "Median carriers (match)", "f1"),
                                                  ("car_other", "Median carriers (no match)", "f1")], cls=""))
+
+    # --- pseudo-read categories vs the other assembly (sv_pseudoreads.py)
+    PCATS = [("chm13_has_alt", "CHM13 has the SV allele"), ("chm13_diff_allele", "CHM13 has a different-length allele"),
+             ("both_supported", "Both alleles in CHM13"), ("novel_vs_both", "Novel vs hg38 and CHM13"),
+             ("maps_elsewhere", "Maps elsewhere"), ("unresolved", "Unresolved")]
+    for n in summ.get("pseudo", []):
+        c = f"{n}_category"
+        if c not in sv:
+            continue
+        cat = sv[c].fillna("").astype(str)
+        ev = sv[cat != ""]
+        h.append(f"<h2 id='pseudo_{html.escape(n)}'>Pseudo-read alignment to T2T-CHM13</h2>")
+        h.append(f"<p class='note'>Each SV was rebuilt as pseudo-reads (10 kb of hg38 flank + the alternative allele + 10 kb of flank, "
+                 f"and the same for the reference allele) and aligned to T2T-CHM13v2.0 with minimap2 "
+                 f"(<code>sv_pseudoreads.py</code>, long_read_GRCh38_vs_CHM13). <b>CHM13 has the SV allele</b> means the sample carries "
+                 f"the CHM13 reference allele, i.e. hg38 has the minor allele or an error at that site. "
+                 f"{len(ev):,} of {len(sv):,} SVs have a category ({int(ev['hc'].sum()):,} HC); the rest were not in the VCF used "
+                 f"or could not be built (&gt; 100 kb, symbolic insertions without sequence). Column <code>{html.escape(c)}</code>, "
+                 f"INFO <code>{html.escape(n.upper())}</code>.</p>")
+        rows = []
+        for t in [x for x in TYPE_ORDER if (ev["svtype"] == x).any()] + ["All"]:
+            d = ev if t == "All" else ev[ev["svtype"] == t]
+            vc = d[c].value_counts(normalize=True) * 100
+            rows.append({"type": t, "n": len(d), **{k: vc.get(k, 0.0) for k, _ in PCATS}})
+        h.append(html_table(pd.DataFrame(rows), [("type", "Type", "str"), ("n", "SVs", "int")] +
+                            [(k, lab + " (%)", "f1") for k, lab in PCATS], cls=""))
+        for r in summ.get("ref_diffs", []):
+            if f"{r}_ref" not in ev:
+                continue
+            flag = ev[f"{r}_ref"].astype(str).isin(["True", "true", "1"])
+            truth = ev[c] == "chm13_has_alt"
+            tp, fp, fn = int((flag & truth).sum()), int((flag & ~truth).sum()), int((~flag & truth).sum())
+            ct = pd.crosstab(flag.map({True: f"{r}_ref (chain)", False: f"not {r}_ref"}), ev[c])
+            ct = ct.reindex(columns=[k for k, _ in PCATS if k in ct.columns])
+            ct.insert(0, "flag", ct.index)
+            h.append(f"<p class='note'>Agreement with the chain-based flag <code>{html.escape(r)}_ref</code> "
+                     f"(truth = CHM13 has the SV allele): precision {tp / max(tp + fp, 1):.2f}, recall {tp / max(tp + fn, 1):.2f}; "
+                     f"{100 * (flag & (ev[c] == 'chm13_diff_allele')).sum() / max(fp, 1):.0f}% of the {fp:,} chain-only calls are sites "
+                     f"where CHM13 carries an allele of a different length.</p>")
+            h.append(html_table(ct.reset_index(drop=True), [("flag", "", "str")] + [(k, lab, "int") for k, lab in PCATS
+                                                                                   if k in ct.columns], cls=""))
 
     # --- enrichment
     h.append("<h2 id='enrichment'>Enrichment</h2>")
