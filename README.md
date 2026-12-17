@@ -192,3 +192,9 @@ sbatch --export=ALL,LRSV_DIR=$(realpath ..) ../run_pipeline.sbatch -profile chm1
 The sample sheet must give unaligned BAMs (aligned by pbmm2 to CHM13) or BAMs already aligned to CHM13; the
 pipeline warns about pre-aligned BAMs because it cannot tell which reference they use.
 
+`notebooks/hc_chm13_comparison.ipynb` (and the same cells as `notebooks/hc_chm13_comparison.py`, runnable on a
+login node with `python3 notebooks/hc_chm13_comparison.py`) draws every figure of the exploration twice, side by
+side: all HC SVs after the region filters, and the same set without the SVs that carry the T2T-CHM13 reference
+allele (`CHM13_FLAG`: chain, pseudo-reads or either). It writes one PDF with all figures, the PNGs and both
+tables to `<outdir>/annotation/hc_chm13_comparison/`.
+
