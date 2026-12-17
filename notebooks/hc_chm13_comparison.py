@@ -51,6 +51,10 @@ plt.rcParams.update({'figure.dpi': 110, 'axes.spines.top': False, 'axes.spines.r
 TYPE_ORDER  = ['DEL', 'INS', 'DUP', 'INV', 'BND']
 TYPE_COLORS = {'DEL': '#d6604d', 'INS': '#4393c3', 'DUP': '#5aae61', 'INV': '#9970ab', 'BND': '#878787'}
 HOW_COLORS  = {'direct': '#2166ac', 'via links only': '#92c5de'}
+# where an SV hits a gene, most severe first (one location per SV and category in the stacked bars)
+LOC_COLORS  = {'whole gene': '#67001f', 'coding exon': '#d6604d', 'UTR / ncRNA exon': '#f4a582',
+               'promoter': '#fddbc7', 'intron': '#4393c3', 'scE2G link only': '#b2abd2'}
+LOC_RANK    = {k: i for i, k in enumerate(LOC_COLORS)}
 CARDIAC = (r'heart|cardi|aort|septal|ventric|atri(?:al|um)|valv|tetralogy|fallot|truncus|transposition|'
            r'coarct|noonan|alagille|holt-oram|digeorge|velocardiofacial|char syndrome|heterotaxy|outflow')
 OUTDIR.mkdir(parents=True, exist_ok=True)
@@ -195,19 +199,46 @@ hc['g_links'] = [set().union(*[split_set(v) for v in vals]) if link_names else s
 hc['g_links'] = [l - d for l, d in zip(hc.g_links, hc.g_direct)]
 SETS = {'All HC SVs': hc, 'HC SVs without the CHM13 allele': hc[~hc.chm13_allele]}
 
+def gene_locations(r):
+    """gene -> where this SV hits it: whole gene > coding exon > UTR/ncRNA exon > promoter > intron > scE2G link only."""
+    loc = {}
+    def put(gs, l):
+        for g in gs:
+            if g not in loc or LOC_RANK[l] < LOC_RANK[loc[g]]:
+                loc[g] = l
+    body = split_set(r.get('genes'))
+    put(body, 'UTR / ncRNA exon' if r.get('region') in ('utr5', 'utr3', 'ncRNA_exon') else 'intron')
+    put(split_set(r.get('genes_promoter')) - body, 'promoter')
+    put(split_set(r.get('genes_cds')), 'coding exon')
+    put(split_set(r.get('genes_whole')), 'whole gene')
+    if USE_LINKS:
+        put(r['g_links'] - set(loc), 'scE2G link only')
+    return loc
+hc['g_loc'] = [gene_locations(r) for r in hc[[c for c in ('genes', 'genes_promoter', 'genes_cds', 'genes_whole', 'region')
+                                              if c in hc] + ['g_links']].to_dict('records')]
+SETS = {'All HC SVs': hc, 'HC SVs without the CHM13 allele': hc[~hc.chm13_allele]}
+
+def _table(pairs):
+    """pairs: iterable of (category, location, sv index) -> categories x locations, one (best) location per SV."""
+    x = pd.DataFrame(pairs, columns=['cat', 'loc', 'i'])
+    if x.empty:
+        return pd.DataFrame(columns=list(LOC_COLORS))
+    x['r'] = x['loc'].map(LOC_RANK)
+    x = x.sort_values('r').drop_duplicates(['cat', 'i'])
+    return x.groupby(['cat', 'loc']).size().unstack(fill_value=0)
+
 def gene_table(d, gene2cats):
-    """categories x {direct, via links only}: SVs with >= 1 gene in the category (direct wins)."""
+    """categories x gene location: SVs with >= 1 gene of the category, at the most severe location among them."""
+    return _table((c, l, i) for i, loc in zip(d.index, d.g_loc) for g, l in loc.items() for c in gene2cats.get(g, ()))
+
+def sv_table(d, cats_col, genes):
+    """per-SV categories (cats_col) located at the most severe location among the SV's genes in `genes` (column)."""
     rows = []
-    for how, col in (('direct', 'g_direct'), ('via links only', 'g_links')):
-        if how == 'via links only' and not USE_LINKS:
-            continue
-        for i, gs in zip(d.index, d[col]):
-            for c in set().union(*[gene2cats.get(g, set()) for g in gs]) if gs else ():
-                rows.append((c, how, i))
-    if not rows:
-        return pd.DataFrame(columns=list(HOW_COLORS))
-    x = pd.DataFrame(rows, columns=['cat', 'how', 'i']).sort_values('how').drop_duplicates(['cat', 'i'])
-    return x.groupby(['cat', 'how']).size().unstack(fill_value=0)
+    for i, cats, loc, gs in zip(d.index, d[cats_col], d.g_loc, d[genes]):
+        ls = [loc[g] for g in split_set(gs) if g in loc] or ['intron']
+        best = min(ls, key=LOC_RANK.get)
+        rows += [(c, best, i) for c in cats]
+    return _table(rows)
 print('link sets:', ', '.join(link_names) or 'none')
 
 # ## 1. SV size
@@ -303,22 +334,18 @@ if 'omim_morbid_genes' in hc:
                 out.add(name if len(name) <= 60 else name[:57] + '...')
         return out
     hc['_omim_card'] = ph.map(cardiac_ph)
-    REGION_GROUP = {'coding_exon': 'coding exon', 'utr5': 'UTR / promoter', 'utr3': 'UTR / promoter',
-                    'promoter': 'UTR / promoter', 'ncRNA_exon': 'other', 'intron': 'intron', 'intergenic': 'other'}
-    GROUP_COLORS = {'coding exon': '#b2182b', 'UTR / promoter': '#ef8a62', 'intron': '#67a9cf', 'other': '#bbbbbb'}
-    hc['_where'] = hc.region.map(REGION_GROUP).fillna('other')
+    hc['_omim_any'] = hc.omim_morbid_genes.map(lambda v: {'OMIM morbid gene'} if split_set(v) else set())
     SETS = {'All HC SVs': hc, 'HC SVs without the CHM13 allele': hc[~hc.chm13_allele]}
-    pair(per_set(lambda d: by_type(d, '_omim_any')), 'SVs overlapping OMIM morbid genes', '04a_omim_morbid',
-         TYPE_COLORS, legend_title='SV type')
-    pair(per_set(lambda d: by_type(d, '_omim_key')), 'OMIM phenotype mapping key of the genes hit', '04b_omim_key',
-         TYPE_COLORS, legend_title='SV type')
-    pair(per_set(lambda d: by_type(d, '_omim_inh')), 'Inheritance of the OMIM phenotypes of the genes hit',
-         '04c_omim_inheritance', TYPE_COLORS, legend_title='SV type')
-    def card_table(d):
-        e = d[['_where', '_omim_card']].explode('_omim_card').dropna(subset=['_omim_card'])
-        return e.groupby(['_omim_card', '_where']).size().unstack(fill_value=0) if len(e) else pd.DataFrame()
-    pair(per_set(card_table), f'Cardiac OMIM phenotypes of the genes hit (top {TOP_N}), by where the SV hits',
-         '04d_omim_cardiac', GROUP_COLORS, top=TOP_N, legend_title='SV hits')
+    LG = 'where the SV hits the gene'
+    pair(per_set(lambda d: sv_table(d, '_omim_any', 'omim_morbid_genes')), 'SVs overlapping OMIM morbid genes',
+         '04a_omim_morbid', LOC_COLORS, legend_title=LG)
+    pair(per_set(lambda d: sv_table(d, '_omim_key', 'omim_morbid_genes')),
+         'OMIM phenotype mapping key of the genes hit', '04b_omim_key', LOC_COLORS, legend_title=LG)
+    pair(per_set(lambda d: sv_table(d, '_omim_inh', 'omim_morbid_genes')),
+         'Inheritance of the OMIM phenotypes of the genes hit', '04c_omim_inheritance', LOC_COLORS, legend_title=LG)
+    pair(per_set(lambda d: sv_table(d, '_omim_card', 'omim_morbid_genes')),
+         f'Cardiac OMIM phenotypes of the genes hit (top {TOP_N})', '04d_omim_cardiac', LOC_COLORS, top=TOP_N,
+         legend_title=LG)
 else:
     print('no OMIM annotation (AnnotSV not run)')
 
@@ -332,13 +359,13 @@ gc = gc[gc.classification_title.isin(RANK)].copy()
 gc['_r'] = gc.classification_title.map(RANK.index)
 best = gc.sort_values('_r').drop_duplicates('gene_symbol').set_index('gene_symbol').classification_title
 pair(per_set(lambda d: gene_table(d, {g: {c} for g, c in best.items()})),
-     'SVs by the strongest GenCC classification of their genes', '05a_gencc', HOW_COLORS, order=RANK[::-1],
-     legend_title='gene hit')
+     'SVs by the strongest GenCC classification of their genes', '05a_gencc', LOC_COLORS, order=RANK[::-1],
+     legend_title='where the SV hits the gene')
 heart = gc[gc.disease_title.str.contains(CARDIAC, case=False, na=False)]
 hbest = heart.sort_values('_r').drop_duplicates('gene_symbol').set_index('gene_symbol').classification_title
 pair(per_set(lambda d: gene_table(d, {g: {c} for g, c in hbest.items()})),
-     'SVs in genes with a cardiac GenCC disease, by strongest classification', '05b_gencc_cardiac', HOW_COLORS,
-     order=RANK[::-1], legend_title='gene hit')
+     'SVs in genes with a cardiac GenCC disease, by strongest classification', '05b_gencc_cardiac', LOC_COLORS,
+     order=RANK[::-1], legend_title='where the SV hits the gene')
 pairs_ = heart[heart.classification_title.isin(['Definitive', 'Strong', 'Moderate'])] \
     .sort_values('_r').drop_duplicates(['gene_symbol', 'disease_title'])
 dis_class = pairs_.groupby('disease_title').classification_title.first()
@@ -346,7 +373,7 @@ g2d = {g: {f"{d if len(d) <= 55 else d[:52] + '...'} [{dis_class[d][0]}]" for d 
        for g, s in pairs_.groupby('gene_symbol').disease_title.agg(set).items()}
 pair(per_set(lambda d: gene_table(d, g2d)),
      f'Top cardiac GenCC diseases of the genes hit (Definitive/Strong/Moderate, top {TOP_N})', '05c_gencc_diseases',
-     HOW_COLORS, top=TOP_N, legend_title='gene hit')
+     LOC_COLORS, top=TOP_N, legend_title='where the SV hits the gene')
 
 # ## 6. HPO
 
@@ -366,33 +393,33 @@ for root, title, name in (('HP:0000118', 'SVs by HPO organ system of their genes
                           ('HP:0001627', 'SVs in genes annotated to abnormal heart morphology (HPO children)', '06b_hpo_heart')):
     sub = p2g[p2g.hpo_id.isin(children[root])]
     g2c = sub.groupby('gene_symbol').hpo_name.agg(set).to_dict()
-    pair(per_set(lambda d: gene_table(d, g2c)), title, name, HOW_COLORS, legend_title='gene hit')
+    pair(per_set(lambda d: gene_table(d, g2c)), title, name, LOC_COLORS, legend_title='where the SV hits the gene')
 del p2g
 
 # ## 7. CHD genes and regions
 
 lists = summ.get('gene_lists') or [c[:-4] for c in hc.columns if c.endswith('_hit')]
 lists = [n for n in lists if f'{n}_hit' in hc]
+def list_genes(d, n):
+    """per SV: genes of list n hit directly (located as usual) and only via links."""
+    out = []
+    for i, loc, h, l in zip(d.index, d.g_loc, d[f'{n}_hit'], d.get(f'{n}_via_links', pd.Series('', index=d.index))):
+        dd = split_set(h)
+        out.append((i, {g: loc.get(g, 'intron') for g in dd} | {g: 'scE2G link only' for g in split_set(l) - dd}))
+    return out
 def list_table(d):
-    rows = {}
-    for n in lists:
-        dd = d[f'{n}_hit'].fillna('').astype(str) != ''
-        ll = ((d[f'{n}_via_links'].fillna('').astype(str) != '') & ~dd) if f'{n}_via_links' in d else dd & False
-        rows[n] = {'direct': int(dd.sum()), 'via links only': int(ll.sum())}
-    return pd.DataFrame(rows).T
+    return _table((n, l, i) for n in lists for i, gl in list_genes(d, n) for l in gl.values())
+LG = 'where the SV hits the gene'
 if lists:
-    pair(per_set(list_table), 'SVs hitting CHD gene lists (directly or only via enhancer-gene links)', '07a_gene_lists',
-         HOW_COLORS, order=lists[::-1], legend_title='gene hit')
+    pair(per_set(list_table), 'SVs hitting CHD gene lists, by where they hit the listed genes', '07a_gene_lists',
+         LOC_COLORS, order=lists[::-1], legend_title=LG)
 
 LIST = 'CHD_panel' if 'CHD_panel' in lists else (lists[0] if lists else None)
 if LIST:
     def top_genes(d):
-        rows = []
-        for h, l in zip(d[f'{LIST}_hit'], d.get(f'{LIST}_via_links', pd.Series('', index=d.index))):
-            dd = split_set(h); rows += [(g, 'direct') for g in dd] + [(g, 'via links only') for g in split_set(l) - dd]
-        return pd.DataFrame(rows, columns=['g', 'how']).groupby(['g', 'how']).size().unstack(fill_value=0) if rows else pd.DataFrame()
-    pair(per_set(top_genes), f'Top {LIST} genes by number of SVs (top {TOP_N + 10})', '07b_top_genes', HOW_COLORS,
-         top=TOP_N + 10, legend_title='gene hit')
+        return _table((g, l, i) for i, gl in list_genes(d, LIST) for g, l in gl.items())
+    pair(per_set(top_genes), f'Top {LIST} genes by number of SVs (top {TOP_N + 10})', '07b_top_genes', LOC_COLORS,
+         top=TOP_N + 10, legend_title=LG)
 
 p = fetch('https://ftp.clinicalgenome.org/ClinGen_region_curation_list_GRCh38.tsv', 'clingen_regions_GRCh38.tsv')
 lines = [l for l in p.read_text().splitlines() if l and (not l.startswith('#') or l.startswith('#ISCA'))]
