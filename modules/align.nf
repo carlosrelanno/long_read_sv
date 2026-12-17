@@ -34,7 +34,7 @@ process ALIGN_PBMM2 {
     path mmi
 
     output:
-    tuple val(id), path("${id}.GRCh38.bam"), path("${id}.GRCh38.bam.bai")
+    tuple val(id), path("${id}.${params.ref_name}.bam"), path("${id}.${params.ref_name}.bam.bai")
 
     script:
     // --strip removes the kinetics tags (large, not needed for SV calling); base-modification
@@ -43,14 +43,14 @@ process ALIGN_PBMM2 {
     """
     ls input*/*.bam > reads.fofn
     pbmm2 align --preset HIFI --sort -j ${task.cpus} --sort-threads 4 --sort-memory 4G \\
-        --sample ${id} ${strip} --unmapped ${mmi} reads.fofn ${id}.GRCh38.bam
+        --sample ${id} ${strip} --unmapped ${mmi} reads.fofn ${id}.${params.ref_name}.bam
     # older pbmm2 versions name the index .bam.pbi/.bam.index; make sure a .bai exists
-    [ -f ${id}.GRCh38.bam.bai ] || { [ -f ${id}.GRCh38.bam.index ] && mv ${id}.GRCh38.bam.index ${id}.GRCh38.bam.bai; }
-    [ -f ${id}.GRCh38.bam.bai ] || { echo "No .bai index produced for ${id}" >&2; exit 1; }
+    [ -f ${id}.${params.ref_name}.bam.bai ] || { [ -f ${id}.${params.ref_name}.bam.index ] && mv ${id}.${params.ref_name}.bam.index ${id}.${params.ref_name}.bam.bai; }
+    [ -f ${id}.${params.ref_name}.bam.bai ] || { echo "No .bai index produced for ${id}" >&2; exit 1; }
     """
 
     stub:
     """
-    touch ${id}.GRCh38.bam ${id}.GRCh38.bam.bai
+    touch ${id}.${params.ref_name}.bam ${id}.${params.ref_name}.bam.bai
     """
 }

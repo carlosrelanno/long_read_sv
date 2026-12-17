@@ -117,7 +117,10 @@ workflow {
 
     def samples = readSamples(params.samplesheet)
     log.info "Samples (${samples.size()}): " + samples.collect { "${it[0]}${it[1] == 'unaligned' ? " (align ${it[2].size()} BAM)" : ''}" }.join(', ')
-    log.info "Callers: ${callers.join(', ')} | per-sample store: ${params.store_dir}"
+    log.info "Callers: ${callers.join(', ')} | per-sample store: ${params.store_dir} | reference: ${params.ref_name} (${file(params.ref).name})"
+    def pre_aligned = samples.findAll { it[1] == 'aligned' }*.get(0)
+    if (params.ref_name != 'GRCh38' && pre_aligned)
+        log.warn "ref_name=${params.ref_name}: these samples are given as aligned BAMs and are used as they are; check that they are aligned to ${file(params.ref).name} (or set type=unaligned / give the unaligned BAMs): ${pre_aligned.join(', ')}"
 
     ref     = file(params.ref, checkIfExists: true)
     ref_fai = file("${params.ref}.fai", checkIfExists: true)

@@ -173,3 +173,22 @@ sizes, genomic regions and cCREs, GWAS Catalog loci, OMIM, GenCC, HPO, CHD gene 
 regions. Set `PIPELINE`, `RESULTS` and `COHORT` in the first cell. It downloads GWAS Catalog, GenCC, HPO and ClinGen
 files once into `resources/annotation/notebook_cache` (commands to pre-fill the cache are in the notebook) and saves
 the figures to `<outdir>/annotation/notebook_figures`.
+
+## Running on T2T-CHM13 (comparison with GRCh38)
+
+`-profile chm13` runs the same alignment, calling and consensus on T2T-CHM13v2.0 (`chm13v2.0_maskedY_rCRS.fa`),
+with its own per-sample store (`per_sample_chm13`) and output folder (`results_chm13`). Annotation is reduced to
+what exists for CHM13: GENCODE v48 basic, RepeatMasker and the TRF annotation lifted with the official T2T chain
+(`bin/liftover_chain.py`), CoLoRSdb v1.2.0 CHM13 and gene lists. ENCODE cCREs, AnnotSV, gnomAD-SV and the
+hg38-problematic masks are off.
+
+```bash
+bash setup_chm13.sh                     # once: chain, lifted GTF/RepeatMasker/TRF, sawfish expected CN, CoLoRSdb CHM13
+mkdir -p runs_chm13 && cd runs_chm13    # own folder = own -resume history (do not mix with the GRCh38 runs)
+sbatch --export=ALL,LRSV_DIR=$(realpath ..) ../run_pipeline.sbatch -profile chm13 \
+    --samplesheet ../samples_chm13.tsv --cohort HLHS_CHM13
+```
+
+The sample sheet must give unaligned BAMs (aligned by pbmm2 to CHM13) or BAMs already aligned to CHM13; the
+pipeline warns about pre-aligned BAMs because it cannot tell which reference they use.
+
