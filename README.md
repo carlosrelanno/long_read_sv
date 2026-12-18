@@ -195,6 +195,9 @@ pipeline warns about pre-aligned BAMs because it cannot tell which reference the
 `notebooks/hc_chm13_comparison.ipynb` (and the same cells as `notebooks/hc_chm13_comparison.py`, runnable on a
 login node with `python3 notebooks/hc_chm13_comparison.py`) draws every figure of the exploration twice, side by
 side: all HC SVs after the region filters, and the same set without the SVs that carry the T2T-CHM13 reference
-allele (`CHM13_FLAG`: chain, pseudo-reads or either). It writes one PDF with all figures, the PNGs and both
-tables to `<outdir>/annotation/hc_chm13_comparison/`.
+allele (`CHM13_FLAG`: chain, pseudo-reads or either). Gene-based bars are split by where the SV hits the genes
+(whole gene, coding exon, UTR/ncRNA exon, promoter, intron, scE2G link only); term plots show each set's own top
+terms. It also tests term enrichment (CHD gene lists, HPO, cardiac GenCC/OMIM diseases) against random placements
+of the SVs (same size and chromosome, outside gaps and problematic regions). It writes one PDF with all figures,
+the PNGs, both tables and the enrichment table to `<outdir>/annotation/hc_chm13_comparison/`.
 
