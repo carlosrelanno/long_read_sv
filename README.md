@@ -44,6 +44,20 @@ samples.tsv ──► [pbmm2 alignment if the BAM is unaligned] ──► per-sa
 4. **Run:** `sbatch run_pipeline.sbatch`. It accepts parameters, e.g.
    `sbatch run_pipeline.sbatch --cohort trio1 --samplesheet trio1.tsv --outdir results_trio1`.
 
+## Comparing references (GRCh38 vs CHM13)
+
+`bin/compare_refs.py` compares the consensus calls of two runs of the same cohort (sites by type, size and
+chromosome; SVs and hom-alt genotypes per genome; sites by number of carriers). With `--annot` (annotation table of
+the GRCh38 run) it also shows the GRCh38 counts without the `CHM13_ref` SVs, the count expected on CHM13 if only
+those disappeared.
+
+```
+python3 bin/compare_refs.py \
+  --a GRCh38=results/consensus/HLHS.hc_consensus_joint_sv.vcf.gz \
+  --b CHM13=runs_chm13/results_chm13/consensus/HLHS_chm13.hc_consensus_joint_sv.vcf.gz \
+  --annot results/annotation/HLHS.hc_consensus_joint_sv.sv_annotation.tsv.gz --outdir ref_comparison
+```
+
 ## Adding samples
 
 Add rows to `samples.tsv` and run again.
